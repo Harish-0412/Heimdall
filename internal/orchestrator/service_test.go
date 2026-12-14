@@ -279,6 +279,8 @@ func setup(t *testing.T) (*Service, *memoryStore, *fakeGitHub) {
 	g.pr.Head.Repo = &githubapp.Repository{ID: 7}
 	g.pr.Base.Repo = &githubapp.Repository{ID: 7}
 	g.pr.User.Login = "alice"
+	g.comment.IssueURL = "https://api.github.com/repos/team/shop/issues/101"
+	g.comment.User.ID, g.comment.User.Type = 42, "User"
 	g.pr.UpdatedAt = time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 	p := config.DefaultPolicy()
 	p.AllowedSecrets = []string{}
@@ -390,6 +392,30 @@ func TestResetCommandsRefuseAnOlderRevision(t *testing.T) {
 			}
 			if len(m.actions) != 0 || len(m.commands) != 1 || !strings.Contains(m.commands[0], "current PR head") {
 				t.Fatalf("reset of stale commit was not denied and audited: %+v, %v", m.actions, m.commands)
+			}
+		})
+	}
+}
+
+func TestCommandsBoundToCurrentIssueAndHumanApproval(t *testing.T) {
+	for _, tc := range []string{"foreign issue", "bot approval", "deleted user"} {
+		t.Run(tc, func(t *testing.T) {
+			s, m, g := setup(t)
+			g.baseline = nil
+			g.comment.ID, g.comment.User.Login, g.comment.Body = 11, "maintainer", "/heimdall approve "+testHead
+			switch tc {
+			case "foreign issue":
+				g.comment.IssueURL = "https://api.github.com/repos/team/shop/issues/102"
+			case "bot approval":
+				g.comment.User.Type = "Bot"
+			case "deleted user":
+				g.comment.User.ID = 0
+			}
+			if err := s.Process(t.Context(), message("untrusted", "issue_comment")); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.actions) > 0 || m.pr.ApprovedSHA != "" || len(m.commands) != 1 || !strings.Contains(m.commands[0], "denied") {
+				t.Fatalf("incorrect command result: %v", m.commands)
 			}
 		})
 	}

@@ -212,6 +212,11 @@ func (s *Store) ApprovePullRequest(ctx context.Context, p domain.Principal, repo
 	if err = audit(ctx, tx, p, "github.pr.approve", fmt.Sprintf("%s#%d", repo, number), map[string]any{"head": head}); err != nil {
 		return err
 	}
+	if id != "" {
+		if err = audit(ctx, tx, p, "github.command", id, map[string]any{"repositoryId": repo, "pullRequest": number, "head": head, "command": "approve", "outcome": "accepted"}); err != nil {
+			return err
+		}
+	}
 	if err = completeDelivery(ctx, tx, p, id, token); err != nil {
 		return err
 	}

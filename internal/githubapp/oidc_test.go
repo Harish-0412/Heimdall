@@ -85,4 +85,28 @@ func TestOIDCBoundClaimsAndKeyRotation(t *testing.T) {
 	if _, err := verifier.Verify(context.Background(), signedToken(t, key, claims)); err == nil {
 		t.Fatal("extra custom subject claims accepted")
 	}
+	claims["repository_owner_id"] = "123"
+	immutable := "repo:team@123/shop@7:pull_request"
+	for _, sub := range []string{immutable, immutable + ":job_workflow_ref:" + claims["job_workflow_ref"].(string)} {
+		claims["sub"] = sub
+		if _, err := verifier.Verify(context.Background(), signedToken(t, key, claims)); err != nil {
+			t.Fatalf("immutable identity rejected: %v", err)
+		}
+	}
+	for _, invalid := range []string{
+		"repo:team@123/shop@8:pull_request", "repo:team@999/shop@7:pull_request",
+		"repo:team@123/renamed@7:pull_request", "repo:transfer@123/shop@7:pull_request",
+		"repo:team/shop@7:pull_request", immutable + ":job_workflow_ref:other",
+		immutable + ":environment:prod", "repo:team@123/shop@7:ref:refs/heads/main",
+	} {
+		claims["sub"] = invalid
+		if _, err := verifier.Verify(context.Background(), signedToken(t, key, claims)); err == nil {
+			t.Errorf("accepted wrong immutable subject %q", invalid)
+		}
+	}
+	claims["sub"] = immutable
+	delete(claims, "repository_owner_id")
+	if _, err := verifier.Verify(context.Background(), signedToken(t, key, claims)); err == nil {
+		t.Fatal("accepted immutable subject without signed owner ID")
+	}
 }

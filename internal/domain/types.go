@@ -105,6 +105,7 @@ type Action struct {
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 	DeliveryID string     `json:"-"`
 	LeaseToken string     `json:"-"`
+	CommentID  int64      `json:"-"`
 }
 type DataAttestation struct {
 	RepositoryID string    `json:"repositoryId"`

@@ -193,6 +193,18 @@ func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id strin
 	if err != nil {
 		return e, err
 	}
+	if action.DeliveryID != "" {
+		command := action.Kind
+		if action.Scenario != "" {
+			command = "scenario"
+		}
+		if err = audit(ctx, tx, p, "github.command", action.DeliveryID, map[string]any{
+			"repositoryId": e.RepositoryID, "pullRequest": e.PullRequest, "commentId": action.CommentID,
+			"command": command, "outcome": "accepted", "generation": e.Generation,
+		}); err != nil {
+			return e, err
+		}
+	}
 	if err = completeDelivery(ctx, tx, p, action.DeliveryID, action.LeaseToken); err != nil {
 		return e, err
 	}
