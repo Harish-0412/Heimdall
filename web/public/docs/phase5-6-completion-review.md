@@ -132,6 +132,25 @@ were retained for local setup. No customer cloud resources were provisioned.
 
 ## Remaining live acceptance
 
+### GitHub-hosted OIDC verification
+
+On 14 December 2026, a disposable draft in the designated consumer repository
+ran a reusable workflow on its first PR head and again after a new push. Both
+runs confirmed that GitHub's signed token identifies the PR merge commit, while
+the Actions REST run identifies the source commit. After the push, GitHub also
+reported the newer PR head in the older run's linked PR metadata. Heimdall now
+uses the signed run ID and attempt to look up the run and requires its
+`head_sha` to match the submitted and current PR head. The regression test
+rejects an older run even when its linked PR head matches the new commit.
+The draft was closed without merging. [Probe PR](https://github.com/Harish-0412/Startup-Assisstant/pull/1),
+[initial run](https://github.com/Harish-0412/Startup-Assisstant/actions/runs/49246837685)
+and [run after the push](https://github.com/Harish-0412/Startup-Assisstant/actions/runs/49247005066).
+
+Still pending are the signed webhook delivery to Heimdall, the workflow's real
+ECR build and callback, the App-owned comment and check, denial of a command
+from a non-collaborator, and agent-driven cleanup after a real PR closure.
+The consumer repository had no Actions variables at the time of the probe.
+
 Follow [GitHub App setup](github-app-setup.md) to register/install the own App
 on the authorized repository, supply the local private-key/webhook secret
 configuration, expose reachable HTTPS ingress, and configure the reviewed

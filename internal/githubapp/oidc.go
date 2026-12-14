@@ -213,7 +213,9 @@ func (v *OIDCVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, err
 }
 
 // VerifyBuild ties a signed OIDC job to GitHub's current PR and run metadata.
-// SHA may be the PR merge commit; the run's PR link binds the actual head.
+// The token's run ID and attempt bind the job to the run. For a pull_request
+// event the token SHA describes the merge commit, while the REST run's head_sha
+// and PR link describe the source commit checked out by the build.
 func (c *Client) VerifyBuild(ctx context.Context, r RepoRef, id ActionsIdentity, headSHA, workflowRef, workflowSHA string) (PullRequest, error) {
 	if id.RepositoryID != r.RepositoryID || id.Repository != r.FullName || id.WorkflowRef != workflowRef || id.WorkflowSHA != workflowSHA || !ValidSHA(headSHA) {
 		return PullRequest{}, errors.New("actions repository or trusted workflow mismatch")
@@ -230,7 +232,7 @@ func (c *Client) VerifyBuild(ctx context.Context, r RepoRef, id ActionsIdentity,
 	if err != nil {
 		return pr, err
 	}
-	if run.ID != runID || run.RunAttempt != id.RunAttempt || run.Repository.ID != r.RepositoryID || run.HeadRepository.ID != r.RepositoryID || run.Event != "pull_request" || run.HeadSHA != id.SHA {
+	if run.ID != runID || run.RunAttempt != id.RunAttempt || run.Repository.ID != r.RepositoryID || run.HeadRepository.ID != r.RepositoryID || run.Event != "pull_request" || run.HeadSHA != headSHA {
 		return pr, errors.New("actions run identity mismatch")
 	}
 	for _, p := range run.PullRequests {
