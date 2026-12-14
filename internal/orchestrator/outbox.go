@@ -160,6 +160,19 @@ func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.O
 			return d, err
 		}
 		body, check := Presentation(repo, e)
+		if e.BuildState == "pending" && e.DesiredState == "Running" {
+			pr, err := s.o.Store.GetPullRequest(ctx, p, repo.ID, e.PullRequest)
+			if err != nil {
+				return d, err
+			}
+			if pr.NeedsApproval && pr.HeadSHA == e.Commit && pr.ApprovedSHA != e.Commit {
+				// The normal status row can arrive after the onboarding notice.
+				// Keep the actionable command on the single edited comment.
+				body += "\nReview this commit, then have a maintainer comment `/heimdall approve " + e.Commit + "` before deploying.\n"
+				check.Output.Title = "Heimdall Preview: approval required"
+				check.Output.Summary = body
+			}
+		}
 		commentID, err = s.o.GitHub.WriteComment(ctx, ref(repo), e.PullRequest, commentID, marker+"\n\n"+body)
 		if err != nil {
 			return d, err
@@ -215,24 +228,27 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	if e.DesiredState == "Destroyed" {
 		b.WriteString("Preview cleanup is complete when the status is Destroyed.\n\n")
 	}
+	type endpoint struct {
+		Service string `json:"service"`
+		URL     string `json:"url"`
+		Primary bool   `json:"primary"`
+	}
 	var status struct {
-		URLs []struct {
-			Service string `json:"service"`
-			URL     string `json:"url"`
-		} `json:"urls"`
+		URLs      []endpoint                                   `json:"urls"`
 		Diagnoses []struct{ Code, Summary, Suggestion string } `json:"diagnoses"`
 	}
-	if json.Unmarshal(e.Status, &status) == nil && e.Phase == "Ready" {
-		slices.SortFunc(status.URLs, func(a, b struct {
-			Service string `json:"service"`
-			URL     string `json:"url"`
-		}) int {
+	var detailsURL string
+	if json.Unmarshal(e.Status, &status) == nil && e.Phase == "Ready" && e.BuildState == "ready" && e.DesiredState == "Running" {
+		slices.SortFunc(status.URLs, func(a, b endpoint) int {
 			return strings.Compare(a.Service, b.Service)
 		})
 		for _, entry := range status.URLs {
 			u, err := url.Parse(entry.URL)
-			if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Host != "" && !strings.ContainsAny(entry.Service, "[]\n\r") {
+			if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Hostname() != "" && u.RawQuery == "" && u.Fragment == "" && !strings.ContainsAny(entry.Service, "[]\n\r") {
 				fmt.Fprintf(&b, "- %s: <%s>\n", entry.Service, u.String())
+				if detailsURL == "" || entry.Primary {
+					detailsURL = u.String()
+				}
 			}
 		}
 	}
@@ -245,7 +261,7 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 		}
 	}
 	fmt.Fprintf(&b, "\nExpires: %s\n\nCommands for maintainers: `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, `/heimdall delete`.\n", e.ExpiresAt.UTC().Format(time.RFC3339))
-	u := githubapp.CheckUpdate{Name: "Heimdall Preview", HeadSHA: e.Commit, ExternalID: checkExternal(e), Status: "in_progress"}
+	u := githubapp.CheckUpdate{Name: "Heimdall Preview", HeadSHA: e.Commit, ExternalID: checkExternal(e), DetailsURL: detailsURL, Status: "in_progress"}
 	u.Output.Title = "Heimdall Preview: " + state
 	u.Output.Summary = b.String()
 	switch {

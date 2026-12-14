@@ -204,6 +204,7 @@ func (c *Client) OwnCheck(check Check) bool { return check.App.ID == c.o.AppID }
 type CheckUpdate struct {
 	Name       string `json:"name"`
 	HeadSHA    string `json:"head_sha,omitempty"`
+	DetailsURL string `json:"details_url,omitempty"`
 	ExternalID string `json:"external_id"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion,omitempty"`

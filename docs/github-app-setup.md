@@ -215,6 +215,40 @@ The [SQS FIFO delivery rules](https://docs.aws.amazon.com/AWSSimpleQueueService/
 also require preserving order within a received batch; the consumer processes
 one message at a time and does not bypass a failed message.
 
+## Isolated acceptance without cloud credentials
+
+For a disposable test repository containing **only synthetic data**, use
+[the acceptance workflow](../.github/workflows/heimdall-acceptance.yml) in
+place of the ECR workflow. Pin the same reviewed commit in the caller and the
+test tenant's workflow registration. Its only input is `api-url`. The caller
+needs `contents: read` and `id-token: write`. Do not grant this workflow AWS
+access. It builds for Linux amd64, scans the image, pushes the bundle to an
+ephemeral registry, submits digests with a real Actions token and uploads the
+OCI blobs as a one-day Actions artifact. Users with access to the repository
+can read that artifact.
+
+1. Restrict the isolated tenant to `registry.heimdall.test:5016/heimdall-preview/`.
+   Run a private distribution registry accessible on loopback port 5016.
+   Map that hostname and port to the registry for the kind nodes and the agent.
+   Use the agent's explicit local plain HTTP option only on this isolated network.
+2. Verify the run ID, attempt, repository, successful conclusion and head SHA
+   against the control-plane build receipt and current PR. Download the
+   matching `heimdall-oci-RUN_ID-ATTEMPT` ZIP and compare its SHA-256 with
+   the GitHub artifact digest. Read the exact bundle and image references
+   from that environment's accepted deployment, never from PR text.
+3. On the registry host run
+   `python3 -I scripts/import-preview-artifact.py FILE.zip BUNDLE_REFERENCE IMAGE_REFERENCE ...`.
+   The importer checks every referenced digest, without extracting the ZIP,
+   and only writes to the loopback test registry. It verifies the stored
+   manifests by digest. Start or resume the agent once they are available.
+4. Check both the comment and the check's Details link against each private
+   route. Stop the test ingress and disable the App webhook after the run if
+   its HTTPS hostname is temporary.
+
+The extra transfer step is specific to this offline registry rehearsal.
+Customer ECR builds push directly to the registry used by the cluster. AWS
+role assumption and ECR access require a separate cloud test.
+
 ## Live acceptance procedure
 
 Use two disposable branches and PRs in the authorized repository; their actual

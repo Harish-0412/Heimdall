@@ -421,6 +421,19 @@ func TestCommandsBoundToCurrentIssueAndHumanApproval(t *testing.T) {
 	}
 }
 
+func TestCheckLinksOnlyToTheReadyPrimaryPreview(t *testing.T) {
+	e := domain.Environment{DesiredState: "Running", Phase: "Ready", BuildState: "ready",
+		Status: json.RawMessage(`{"urls":[{"service":"web","primary":true,"url":"https://web.preview.test"},{"service":"api","url":"https://api.preview.test"},{"service":"secret","primary":true,"url":"https://user:pass@private.test"},{"service":"z","primary":true,"url":"https://private.test/?token=secret"}]}`)}
+	body, check := Presentation(domain.Repository{}, e)
+	if check.DetailsURL != "https://web.preview.test" || !strings.Contains(body, check.DetailsURL) || strings.Contains(body, "private.test") {
+		t.Fatalf("unexpected preview check: %+v", check)
+	}
+	e.BuildState = "pending"
+	if body, check = Presentation(domain.Repository{}, e); check.DetailsURL != "" || strings.Contains(body, "preview.test") {
+		t.Fatal("a superseded preview URL was published")
+	}
+}
+
 func TestApprovalRequiresCurrentFullSHA(t *testing.T) {
 	s, m, g := setup(t)
 	g.baseline = nil
