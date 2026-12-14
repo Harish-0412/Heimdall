@@ -1,0 +1,56 @@
+# Real ShopFlow processes with schema-only PostgreSQL. No generated seed data.
+version: 1
+services:
+  api:
+    build: {context: examples/shopflow/api}
+    port: 8080
+    health: {path: /health}
+    dependsOn: [postgres, redis, rabbitmq]
+  web:
+    build: {context: examples/shopflow/web}
+    port: 3000
+    health: {path: /}
+    dependsOn: [api]
+workers:
+  notifications:
+    build: {context: examples/shopflow/api}
+    command: npm run worker
+    dependsOn: [api, postgres, rabbitmq]
+dependencies:
+  postgres: {version: "16", storage: 1Gi}
+  redis: {}
+  rabbitmq: {}
+migrations:
+  service: api
+  command: npm run migrate
+resetCheck:
+  service: api
+  command: node src/qa.js baseline
+  timeout: 1m
+
+scenarios:
+  - name: catalog-cache
+    service: api
+    prepare: node src/qa.js warm
+    verify: node src/qa.js catalog
+    steps:
+      - Open the storefront in a fresh browser session.
+      - Reload it and compare the products with GET /api/products on the API.
+    expected: Both views match the migrated catalog. A schema-only preview lists no products. Redis refills on a cache miss.
+    timeout: 2m
+  - name: order-validation
+    service: api
+    verify: node src/qa.js order-validation
+    steps:
+      - Record the response from GET /api/orders.
+      - POST an empty JSON object to /api/orders with application/json content type.
+      - Repeat GET /api/orders and compare the order list.
+    expected: The API returns HTTP 400. Orders remain unchanged and the notifications queue has a consumer with no waiting messages.
+    timeout: 1m
+
+smokeTests:
+  - name: api-health
+    command: curl --fail http://api:8080/health
+  - name: storefront
+    command: curl --fail http://web:3000/
+preview: {ttl: 48h, visibility: private}

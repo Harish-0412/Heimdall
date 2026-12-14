@@ -1,0 +1,218 @@
+.flight-deck .fd-detail-tabs {
+  gap: clamp(12px, 4vw, 22px);
+  justify-content: space-between;
+}
+.fd-detail-tabs button {
+  white-space: nowrap;
+}
+.qa-panel,
+.qa-setup,
+.qa-evidence,
+.qa-recipe,
+.qa-impact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #584b61;
+  overflow-wrap: anywhere;
+}
+.qa-panel p,
+.qa-impact p,
+.qa-panel h3,
+.qa-panel ol,
+.qa-panel ul {
+  margin: 0;
+}
+.qa-head,
+.qa-tools,
+.qa-coverage > div,
+.qa-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.qa-head,
+.qa-row {
+  justify-content: space-between;
+}
+.qa-head h3 {
+  min-width: 0;
+  flex: 1;
+}
+.qa-coverage {
+  display: grid;
+  gap: 6px;
+}
+.qa-coverage span,
+.qa-phase {
+  background: #efeaf5;
+  color: #594273;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 11px;
+}
+.qa-Ready {
+  background: #e3f3ed;
+  color: #20674c;
+}
+.qa-Failed {
+  background: #fae6df;
+  color: #923e33;
+}
+.qa-Superseded {
+  background: #efedf0;
+  color: #645a6b;
+}
+.qa-setup,
+.qa-evidence {
+  padding: 13px;
+  border: 1px solid #e5ddeb;
+  border-radius: 10px;
+  background: white;
+}
+.qa-setup {
+  margin-bottom: 10px;
+}
+.qa-setup label,
+.qa-label {
+  font-weight: 650;
+  color: #493752;
+}
+.qa-setup select,
+.qa-panel textarea {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  font: inherit;
+  background: #fcfafe;
+  color: #513b67;
+  border: 1px solid #dcd1e7;
+  border-radius: 7px;
+  padding: 9px;
+}
+.qa-panel textarea {
+  min-height: 110px;
+}
+.qa-recipe {
+  gap: 4px;
+}
+.qa-recipe ol {
+  padding: 0 0 4px 19px;
+  list-style: decimal;
+}
+.qa-recipe li + li {
+  margin-top: 5px;
+}
+.qa-steps {
+  padding: 0;
+  list-style: none;
+}
+.qa-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid #eee9f1;
+  padding: 5px 0;
+}
+.qa-steps li span:last-child {
+  margin-left: auto;
+  font-size: 10px;
+}
+.qa-steps svg {
+  flex: none;
+}
+.qa-steps [data-state="succeeded"] svg {
+  color: #288361;
+}
+.qa-steps [data-state="failed"] {
+  color: #9b412c;
+}
+.qa-tools .fd-secondary {
+  padding: 8px 9px;
+  font-size: 11px;
+  flex: auto;
+  gap: 6px;
+}
+.qa-comparison {
+  background: #f5f2f9;
+  border-radius: 8px;
+  padding: 12px;
+  display: grid;
+  gap: 7px;
+}
+.qa-comparison ul {
+  padding-left: 16px;
+}
+.qa-comparison .fd-text-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.qa-inputs {
+  padding: 8px 0;
+  border-block: 1px solid #e9e3ec;
+}
+.qa-inputs summary {
+  cursor: pointer;
+  color: #5e4478;
+  font-weight: 550;
+}
+.qa-inputs p {
+  margin-top: 7px;
+}
+.qa-panel code,
+.qa-impact code {
+  color: #514062;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.qa-row {
+  text-align: left;
+  padding: 10px 0;
+  border-bottom: 1px solid #e7dfed;
+  font: inherit;
+}
+.qa-row span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.qa-row:hover {
+  color: #59378d;
+}
+.qa-full {
+  width: 100%;
+  white-space: normal;
+}
+.qa-panel .qa-warning,
+.fd-dialog .qa-warning {
+  background: #fff3e0;
+  color: #775022;
+  padding: 9px;
+  border-radius: 6px;
+}
+.qa-impact {
+  border-block: 1px solid #e9dff0;
+  margin: 15px 0;
+  padding: 12px 0;
+}
+.qa-impact .fd-text-link {
+  display: flex;
+  margin-top: 8px;
+}
+@media (max-width: 360px) {
+  .flight-deck .fd-detail-tabs {
+    gap: 7px;
+  }
+  .fd-detail-tabs button {
+    font-size: 11px;
+  }
+  .qa-head {
+    flex-wrap: wrap;
+  }
+}

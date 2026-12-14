@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=../../schema/heimdall.schema.json
+# Example: the ShopFlow e-commerce stack from the Heimdall product brief.
+# Storefront + Node.js API + PostgreSQL + Redis + RabbitMQ + email worker.
+# The app itself lives next to this file (web/, api/) and is what
+# the kind end-to-end test deploys (test/e2e/kind/run.sh).
+version: 1
+
+services:
+  web:
+    build:
+      context: web
+    port: 3000
+    public: true
+    primary: true # https://pr-<N>.shopflow.heimdall.dev
+    health:
+      path: /
+    dependsOn: [api]
+
+  api:
+    build:
+      context: api
+    port: 8080
+    public: true # https://pr-<N>-api.shopflow.heimdall.dev
+    health:
+      path: /health
+    env:
+      NODE_ENV: production
+      LOG_LEVEL: debug
+    resources:
+      cpu: 500m
+      memory: 512Mi
+    dependsOn: [postgres, redis, rabbitmq]
+
+workers:
+  notifications:
+    build:
+      context: api
+    command: npm run worker
+    dependsOn: [api, postgres, rabbitmq]
+
+dependencies:
+  postgres:
+    version: "16"
+    storage: 2Gi
+  redis: {}
+  rabbitmq: {}
+
+migrations:
+  service: api
+  command: npm run migrate
+  timeout: 5m
+
+resetCheck:
+  service: api
+  command: node src/qa.js baseline
+  timeout: 1m
+
+scenarios:
+  - name: catalog-cache
+    service: api
+    prepare: node src/qa.js warm
+    verify: node src/qa.js catalog
+    steps:
+      - Open the storefront in a fresh browser session.
+      - Reload it and compare the products with GET /api/products on the API.
+    expected: Both views match the migrated catalog. A schema-only preview lists no products. Redis refills on a cache miss.
+    timeout: 2m
+  - name: order-validation
+    service: api
+    verify: node src/qa.js order-validation
+    steps:
+      - Record the response from GET /api/orders.
+      - POST an empty JSON object to /api/orders with application/json content type.
+      - Repeat GET /api/orders and compare the order list.
+    expected: The API returns HTTP 400. Orders remain unchanged and the notifications queue has a consumer with no waiting messages.
+    timeout: 1m
+
+smokeTests:
+  - name: api-health
+    command: curl -f http://api:8080/health
+  - name: storefront
+    command: curl -f http://web:3000/
+
+preview:
+  ttl: 48h
+  sleepAfter: 4h
+  visibility: private

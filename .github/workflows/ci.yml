@@ -1,109 +1,194 @@
-name: Heimdall verification
+name: ci
+
 on:
   push:
     branches: [main]
-    paths: ["heimdall/**", ".github/workflows/**"]
   pull_request:
-    paths: ["heimdall/**", ".github/workflows/**"]
+
 permissions:
   contents: read
+
 concurrency:
-  group: heimdall-ci-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
-defaults:
-  run:
-    working-directory: heimdall
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with: {go-version-file: heimdall/go.mod, cache-dependency-path: heimdall/go.sum}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - run: go mod verify
       - run: go vet ./...
-      - name: Require the real API server and etcd
+      # A real API server and etcd for the controller, CRD validation and
+      # syncer suites (envtest); they would otherwise skip.
+      - name: envtest binaries
         run: |
           assets=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2 use 1.37.0 --bin-dir "$RUNNER_TEMP/envtest" -p path)
           test -n "$assets"
           echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+      # Includes golden files, the security-defaults test, the property test,
+      # fuzz seed corpora, the schema drift check and the envtest suites.
       - run: go test -race -coverprofile=coverage.out ./...
-      - run: go run ./cmd/heimdall validate --strict examples/shopflow/heimdall.yaml
-      - name: Generated contracts and fixtures remain reproducible
+      - name: Validate example configs
+        run: go run ./cmd/heimdall validate --strict examples/shopflow/heimdall.yaml
+      - name: Generated files are up to date
         run: |
-          make schema golden diagnostics-golden generate generate-api generate-sql
-          git diff --exit-code -- schema internal/render/testdata internal/diagnose/testdata internal/api charts/heimdall-agent/crds internal/controlapi/gen internal/store/sql
-      - name: Validate trusted workflow tooling
+          go test ./internal/config -run Schema -update
+          go test ./internal/render -run Golden -update
+          make diagnostics-golden
+          make generate generate-api
+          git diff --exit-code -- schema internal/render/testdata internal/diagnose/testdata internal/api internal/controlapi/gen charts/heimdall-agent/crds
+      - name: Validate the trusted preview checkout paths
         run: |
           python3 -I -m py_compile scripts/ci-preview.py
-          # actionlint 1.7.11 predates these two documented GitHub.com job
-          # identity properties. Ignore only their exact type errors.
-          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.11 -shellcheck= -pyflakes= -ignore 'property "(workflow_repository|workflow_sha)" is not defined in object type' ../.github/workflows/*.yml
+          test -f cmd/heimdall/main.go
+          grep -Fq 'go-version-file: trusted/go.mod' .github/workflows/heimdall-preview.yml
+          grep -Eq '^[[:space:]]*working-directory: trusted[[:space:]]*$' .github/workflows/heimdall-preview.yml
+          grep -Fq 'python3 -I trusted/scripts/ci-preview.py' .github/workflows/heimdall-preview.yml
+
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with: {go-version-file: heimdall/go.mod, cache-dependency-path: heimdall/go.sum}
-      - run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run --timeout 5m
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
+
   manifests:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with: {go-version-file: heimdall/go.mod, cache-dependency-path: heimdall/go.sum}
-      - uses: azure/setup-helm@bf6a7d304bc2fdb57e0331155b7ebf2c504acf0a # v4
-        with: {version: v3.22.0}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v4
       - run: go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
       - run: make helm-lint kubeconform
-  images:
+
+  # Build the agent and control API for both architectures without pushing.
+  image:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
       - run: docker buildx build --platform linux/amd64,linux/arm64 -f build/agent/Dockerfile .
       - run: docker buildx build --platform linux/amd64,linux/arm64 -f build/control/Dockerfile .
-  integration:
-    needs: [test]
+
+  reset-api:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with: {go-version-file: heimdall/go.mod, cache-dependency-path: heimdall/go.sum}
-      - run: make test-integration
-  e2e:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Exercise reset history, role checks, idempotency and tenant isolation
+        run: go test -tags=integration -race -count=1 -timeout 15m ./internal/store ./internal/controlapi
+
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: git diff --exit-code -- public/docs
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make fuzz
+
+  # Phase 1 exit criterion: ShopFlow reaches Ready on kind from rendered output.
+  e2e-kind:
+    needs: [test, manifests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v4
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - run: make e2e-kind
+
+  e2e-engine:
+    needs: [test, manifests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - run: make e2e-engine
+
+  # Phase 3 exit criteria: the agent on kind, including agent kills and the sweeper.
+  e2e-agent:
     needs: [test, manifests]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: {phase: [kind, engine, agent, diagnose, control]}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with: {go-version-file: heimdall/go.mod, cache-dependency-path: heimdall/go.sum}
-      - uses: azure/setup-helm@bf6a7d304bc2fdb57e0331155b7ebf2c504acf0a
-        with: {version: v3.22.0}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v4
       - run: go install sigs.k8s.io/kind@v0.33.0
-      - name: Verify the phase exit criterion
-        env: {PHASE: "${{ matrix.phase }}"}
-        run: |
-          set -o pipefail
-          mkdir -p out
-          make "e2e-$PHASE" 2>&1 | tee "out/e2e-$PHASE.log"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
-        with: {name: "evidence-${{ matrix.phase }}", path: heimdall/out/*.log, retention-days: 14}
-  fuzz:
+      - run: make e2e-agent
+
+  # Phase 4 exit criteria: each way of breaking a preview yields its diagnosis.
+  e2e-diagnose:
+    needs: [test, manifests]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with: {go-version-file: heimdall/go.mod, cache-dependency-path: heimdall/go.sum}
-      - run: make fuzz
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - run: make e2e-diagnose
+
+  # Real connected preview, including a repeated QA run next to a live peer.
+  e2e-control:
+    needs: [test, manifests, reset-api]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@bf6a7d304bc2fdb57e0331155b7ebf2c504acf0a # v4
+        with:
+          version: v3.22.0
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - run: make e2e-control

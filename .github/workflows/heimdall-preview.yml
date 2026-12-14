@@ -16,6 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Require the trusted workflow identity
+        env:
+          TOOLING_REPOSITORY: ${{ job.workflow_repository }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [[ ! "$TOOLING_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ || ! "$TOOLING_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The trusted workflow repository and commit are required." >&2
+            exit 1
+          fi
       # Checkout tooling from the exact commit defining this reusable workflow.
       # PR code is placed separately and never executed on the host runner.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -26,10 +35,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version-file: trusted/heimdall/go.mod
+          go-version-file: trusted/go.mod
       - name: Build the reviewed CLI
-        working-directory: trusted/heimdall
-        run: go build -trimpath -o "$RUNNER_TEMP/heimdall" ./cmd/heimdall
+        working-directory: trusted
+        env:
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TOOLING_SHA"
+          go build -trimpath -o "$RUNNER_TEMP/heimdall" ./cmd/heimdall
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -59,4 +72,4 @@ jobs:
           HEIMDALL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEIMDALL_REPOSITORY_ID: ${{ github.event.repository.id }}
           HEIMDALL_PR: ${{ github.event.pull_request.number }}
-        run: python3 -I trusted/heimdall/scripts/ci-preview.py
+        run: python3 -I trusted/scripts/ci-preview.py
