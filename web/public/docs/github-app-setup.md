@@ -277,8 +277,9 @@ numbers will be assigned by GitHub (the plan's #101 and #102 are examples).
    are gone. Keep their delivery, deployment and audit history for the evidence.
 
 Record the App/installation IDs, actual PR URLs, environment IDs, generations
-and acceptance timestamps in the phase completion review. Until this procedure
-runs with the new Heimdall App, report live GitHub acceptance as pending.
+and acceptance timestamps in the phase completion review. The
+[December 2026 results](p6-live-acceptance.md) show the live GitHub tests,
+the isolated registry boundary and the fork coverage from automated tests.
 
 ## Rotation and recovery
 

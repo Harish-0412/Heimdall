@@ -508,18 +508,18 @@ environment on a kind cluster running the agent; timeline shows each stage.
 
 ---
 
-## P6 - GitHub integration and the secure CI build contract (IMPLEMENTED; LIVE ACCEPTANCE PENDING)
+## P6 - GitHub integration and the secure CI build contract (DONE)
 
 The own App client, ingress, FIFO consumer, canonical PR reconciliation,
 authorized commands, edited comment/check outbox, digest callback, OCI bundle
-transport and pinned reusable workflow are implemented and locally tested.
-[github-app-setup.md](github-app-setup.md) prepares a new Heimdall App for the
-authorized repository `Harish-0412/Startup-Assisstant`. This phase is not marked
-DONE until the real-repository exit criterion below runs with that App.
+transport and pinned reusable workflow passed the real-repository exit criteria
+on 15 December 2026. See the [live acceptance record](p6-live-acceptance.md)
+and [App setup](github-app-setup.md). The run used a private test registry,
+local Kubernetes and LocalStack. AWS and gateway validation remain launch gates.
 
 **Scope**
-- GitHub App (permissions: pull_requests, checks, metadata, **contents: read**
-  for `heimdall.yaml`); installation tokens minted per use.
+- The GitHub App reads metadata, contents, issues and Actions. It writes
+  pull request comments and checks. Installation tokens are minted per use.
 - Webhook Lambda: HMAC verify (constant time), size cap, enqueue to SQS FIFO
   (`MessageGroupId = repo#pr`), DLQ + alarm. **Durable dedupe happens in
   PostgreSQL**, not in SQS's 5-minute window.

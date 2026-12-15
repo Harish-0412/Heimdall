@@ -12,10 +12,10 @@ and cleanup, credential/replica restart, on-demand logs, API outage preservation
 and deletion after tenant policy tightening. Linux regression and real-service
 integration also passed with race detection.
 
-**P6:** implemented and locally verified; **live acceptance pending**. The user
-authorized `Harish-0412/Startup-Assisstant` and requested preparation of a new
-Heimdall App. No runtime App has been registered/installed in this session. The
-connected Codex GitHub App cannot provide the Heimdall runtime's credentials.
+**P6 passed the real-repository exit criteria on 15 December 2026.**
+The private Heimdall App was installed on `Harish-0412/Startup-Assisstant`.
+The [acceptance record](p6-live-acceptance.md) lists the runs, App and
+installation IDs, checks, generations, cleanup and remaining cloud coverage.
 
 ## What these phases add
 
@@ -57,9 +57,9 @@ Slack delivery is not claimed by these phases.
 | FIFO ordering, durable replay and dead letters | Encrypted AWS FIFO/DLQ template, inbox leases, payload identity and atomic intent/outbox commit | Real LocalStack plus PostgreSQL ordering/dedup/redrive/isolation tests |
 | PR open/sync/reopen/close/merge, concurrent newer head | Canonical current GitHub reads, PR CAS and committed generation contract | Orchestrator tests; real queue replay of old open after close |
 | Forks and unapproved configuration are refused | Fork guard before build credentials, default-branch baseline and current tenant policy | Fork/trust tables, exact full-head approval tests, OIDC head/run binding |
-| Maintainer commands and non-collaborator denial | Current comment and write/maintain/admin permission verified through GitHub; audited command/denial | Command authorization tables; real-repository denial still pending |
-| Trusted reusable CI and immutable artifact delivery | Commit-pinned workflow/tools, separate checkout, isolated build arguments, preview-only OIDC ECR IAM, vulnerability scan and digest callback | Workflow/script validation, App OIDC/run tests and build-policy tables; live Actions delivery pending |
-| One edited PR comment and App-owned check per generation | Durable outbox, stable ownership markers, remote recovery and generation lock | Crash/retry/forged marker tests; actual GitHub rendering pending |
+| Maintainer commands and non-collaborator denial | Re-read the current comment and repository permission, then audit the outcome | A bot with permission `none` received a [denial](https://github.com/Harish-0412/Startup-Assisstant/pull/2#issuecomment-7703143457) |
+| Trusted reusable CI and immutable artifact delivery | Pinned workflow, separate checkout, scan and GitHub OIDC digest callback | Four accepted builds, one stale callback rejected and private registry imports verified by digest. ECR remains a cloud test |
+| One edited PR comment and App-owned check per generation | Durable outbox, ownership markers, remote recovery and generation lock | Both PRs retained one preview comment. Each Ready check pointed to its own route |
 | Trace context across asynchronous boundaries | Bounded W3C identity, no baggage/source data, webhook/queue/orchestrator/desired projection/controller spans | Trace propagation/context tests; exporters are P10 work |
 
 ## Review fixes
@@ -130,7 +130,7 @@ namespaces or imported fixture ConfigMaps remained. Local Compose verification
 services were stopped; the database volume and private operator output files
 were retained for local setup. No customer cloud resources were provisioned.
 
-## Remaining live acceptance
+## Live acceptance
 
 ### GitHub-hosted OIDC verification
 
@@ -146,19 +146,8 @@ The draft was closed without merging. [Probe PR](https://github.com/Harish-0412/
 [initial run](https://github.com/Harish-0412/Startup-Assisstant/actions/runs/49246837685)
 and [run after the push](https://github.com/Harish-0412/Startup-Assisstant/actions/runs/49247005066).
 
-Still pending are the signed webhook delivery to Heimdall, the workflow's real
-ECR build and callback, the App-owned comment and check, denial of a command
-from a non-collaborator, and agent-driven cleanup after a real PR closure.
-The consumer repository had no Actions variables at the time of the probe.
-
-Follow [GitHub App setup](github-app-setup.md) to register/install the own App
-on the authorized repository, supply the local private-key/webhook secret
-configuration, expose reachable HTTPS ingress, and configure the reviewed
-workflow and customer preview registry OIDC role. Then use two disposable PRs
-to prove creation/isolation, update A, denied non-collaborator command, cleanup
-A while B remains, and final cleanup. Record actual PR URLs and timestamps here.
-
-P6 is **not DONE** until this real acceptance passes. No live repository change,
-App registration, cloud provisioning or acceptance result is claimed by the
-local tests. P7–P11 remain separate phases; gateway access, automatic TTL/cost
-management, real EKS security and launch dashboard are outside this completion.
+The subsequent [two-PR test](p6-live-acceptance.md) used a real App,
+signed webhooks, hosted Actions, a local FIFO queue and a Kubernetes agent.
+Follow [GitHub App setup](github-app-setup.md) to repeat it. A production
+rollout still needs a stable HTTPS origin, customer registry credentials,
+private reviewer access and cloud infrastructure verification.

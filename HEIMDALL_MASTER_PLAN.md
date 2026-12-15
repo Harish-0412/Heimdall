@@ -1,6 +1,6 @@
 # Heimdall master plan for product, engineering and launch
 
-**Master decision record · Updated 14 December 2026 · 2027 planning edition**
+**Master decision record · Updated 15 December 2026 · 2027 planning edition**
 
 ## Implementation update for the first two priorities
 
@@ -8,7 +8,7 @@
 
 | Order | Owner | Work and completion evidence |
 | --- | --- | --- |
-| 1. Qualify the release commit | Release engineer | Use the same SHA for a clean checkout, hosted CI and a second repository's pinned build workflow. Confirm the callback records the expected PR head and image digests. Retain the workflow run IDs. |
+| 1. Qualify the release commit | Release engineer | The [GitHub test](docs/p6-live-acceptance.md) passed against a pinned workflow. Repeat it on the selected release SHA with permanent HTTPS and the customer ECR role before rollout. |
 | 2. Prove the reset on Kubernetes | Platform and QA | Apply migration 00003 and the updated CRD in disposable staging, then rebuild the ShopFlow images and baseline. Run the engine and connected kind suites. Reset preview A while B has an order. Verify B's order and notification timestamp, A's linked receipt, duplicate-request handling and traffic withdrawal and recovery at the actual gateway. |
 | 3. Protect reviewer access | Platform and identity | Before external reviewers receive links, verify access on every web and API route with an authorized reviewer, an unrelated account, a revoked account and an anonymous browser. Verify repository membership and current PR head for privileged requests. Decide and enforce who may approve a first configuration. |
 | 4. Complete automatic expiry | Backend | Before unattended use, implement durable expiry using the existing deletion path. Race an extension against expiry, restart the worker and reconnect an offline agent. Verify the latest expiry wins and account for routes, volumes and the audit event. |
@@ -52,7 +52,7 @@ Heimdall gives a pull request its own temporary copy of a multi-service applicat
 | Is there a working implementation behind the interface? | Substantial code exists for the engine, agent, API, database, GitHub delivery and connected dashboard. | Use a controlled integration environment to establish the exact release that works together. |
 | Can we promise a private URL? | Visibility is validated and recorded. I found no complete reviewer identity enforcement at the preview edge. | Keep routes inside an independently restricted network. Require access tests before any broader exposure. |
 | Can we promise automatic shutdown at expiry? | Expiry is stored and extendable. PR closure, explicit deletion and orphan handling have implementations. A general expiry scheduler was not evident. | Staff an expiry check in a pilot. Implement and test automatic destruction before unattended use. |
-| Can the current checkout be published as-is? | The reusable workflow now uses the root module. The production deployment package and hosted acceptance evidence are incomplete. | Build from a clean checkout and run the exact pinned workflow from a second repository before distributing its SHA. |
+| Can the current checkout be published as-is? | The two-PR GitHub path passed using an isolated registry. Customer access and the cloud deployment still need qualification. | Deploy a reviewed release into a dedicated AWS staging environment and repeat the end-to-end test through a private gateway. |
 | What should we sell first? | A guided trial for teams reviewing stateful changes. | Sell the ability to repeat a review independently. Collect evidence before quoting time savings, cost savings or uptime. |
 
 ### Reading guide
@@ -95,7 +95,7 @@ I inventoried source, infrastructure, examples, tests and generated contracts, t
 | P3 controller | Implemented | Custom resource, admission checks, reconciliation, status, cleanup and multiple input sources. | Exercise upgrades, conflicting operations and degraded connectivity on the target cluster. |
 | P4 diagnoses | Implemented | Ranked failure explanations, stable codes, suggestions and bounded evidence. | Tune against pilot incidents and verify sensitive output handling. |
 | P5 control plane | Implemented | Tenant records, credentials, policy, environment API, events, agent protocol, audit and transient logs. | Hosted identity, routine administration and operational recovery are incomplete. |
-| P6 GitHub | Implemented with integration blockers | Webhook, FIFO worker, configuration trust, reusable build, OIDC callback, digest bundle, comments and checks. | Fix checkout paths and demonstrate the whole flow against a real installation. |
+| P6 GitHub | Real-repository criteria passed on 15 December | [Two previews](docs/p6-live-acceptance.md) verified the App, signed callbacks, exact-head approvals, isolation, denial, retry, reopen and cleanup. | Test the production ECR role, permanent HTTPS origin and reviewer access before launch. |
 | P7 access and isolation | Partial | Resource guardrails, policy, digest checks, secret references, network policies and restricted workloads. | Reviewer access, real network boundaries and end-to-end secret delivery need proof. |
 | P8 lifecycle and spend | Partial | Reset, retry, extension, delete, PR close, quotas, expiry metadata and orphan detection. | Reliable expiry, idle detection, sleep/wake, accounting and budget controls. |
 | P9 infrastructure | Partial | Agent Helm package, control images, Compose, webhook stack and registry role examples. | Reproducible production control plane and a validated customer cluster baseline. |
@@ -770,7 +770,9 @@ The eight-step ShopFlow plan set up guardrails and started dependencies first. I
 | `TestScenarios` | Requires the diagnostics Docker/kind harness. |
 | `TestLifecycle` | Requires the engine Docker/kind harness. |
 
-Docker and a usable Kubernetes context were unavailable. The Linux envtest suites were cross-compiled only. The kind lifecycle suites, dedicated fuzz runs, LocalStack queue integration, hosted CI jobs and actual customer gateway still need separate verification. The real GitHub App, AWS roles, ECR, SQS, EKS, customer DNS, certificates, access policy and production recovery remain unverified. No account was provisioned and no production deployment was attempted.
+**Original verification boundary, 13 December.** Docker and a usable Kubernetes context were unavailable. The Linux envtest suites were cross-compiled only. The kind lifecycle suites, dedicated fuzz runs, LocalStack queue integration, hosted CI jobs and actual customer gateway still need separate verification. The real GitHub App, AWS roles, ECR, SQS, EKS, customer DNS, certificates, access policy and production recovery remain unverified. No account was provisioned and no production deployment was attempted.
+
+**Follow-up, 15 December.** The [hosted CI run](https://github.com/Harish-0412/Heimdall/actions/runs/49312468814) passed all twelve jobs, including the five kind suites. The [P6 report](docs/p6-live-acceptance.md) records the subsequent real installation, accepted builds and recovery exercise. The tests used a private local registry and LocalStack. Production AWS, the customer gateway and DNS still need verification.
 
 ### Evidence policy for the next revision
 
