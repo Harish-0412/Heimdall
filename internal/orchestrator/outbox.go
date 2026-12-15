@@ -84,6 +84,30 @@ func (s *Service) recoverComment(ctx context.Context, repo domain.Repository, nu
 	return 0, nil
 }
 
+// A retry may have lost the response to a successful create. Match both the
+// external identity and the App on this exact commit before editing a check.
+func (s *Service) writeCheck(ctx context.Context, repo domain.Repository, check githubapp.CheckUpdate) (int64, error) {
+	checks, err := s.o.GitHub.Checks(ctx, ref(repo), check.HeadSHA)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	for _, existing := range checks {
+		if existing.ExternalID == check.ExternalID && s.o.GitHub.OwnCheck(existing) {
+			id = existing.ID
+			break
+		}
+	}
+	return s.o.GitHub.WriteCheck(ctx, ref(repo), id, check)
+}
+
+func refusal(pr domain.PullRequest) string {
+	if pr.Fork {
+		return "Heimdall Preview: fork pull requests are disabled."
+	}
+	return "Heimdall Preview: configuration refused for `" + pr.HeadSHA + "`. Check heimdall.yaml with `heimdall validate` and review the tenant policy and default-branch baseline."
+}
+
 func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.Outbox) error {
 	if item.Kind == "github.notice" || item.Kind == "github.command" {
 		var payload struct {
@@ -99,10 +123,8 @@ func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.O
 			err := s.o.Store.WithGitHubNotice(ctx, p, payload.RepositoryID, payload.PullRequest, func(repo domain.Repository, pr domain.PullRequest, e *domain.Environment) error {
 				body := "Heimdall Preview: waiting for a trusted CI build."
 				switch {
-				case pr.Fork:
-					body = "Heimdall Preview: fork pull requests are disabled."
-				case pr.State == "refused":
-					body = "Heimdall Preview: the current configuration was refused. Review the tenant policy and default-branch baseline."
+				case pr.Fork || pr.State == "refused":
+					body = refusal(pr)
 				case pr.NeedsApproval && pr.ApprovedSHA != pr.HeadSHA:
 					body = "Heimdall Preview: a maintainer must review this exact commit and comment `/heimdall approve " + pr.HeadSHA + "`."
 				case e != nil:
@@ -116,6 +138,15 @@ func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.O
 					return err
 				}
 				_, err = s.o.GitHub.WriteComment(ctx, ref(repo), payload.PullRequest, id, marker+"\n\n"+body)
+				if err == nil && pr.State == "refused" && !pr.Fork {
+					check := githubapp.CheckUpdate{
+						Name: "Heimdall Preview", HeadSHA: pr.HeadSHA, Status: "completed", Conclusion: "failure",
+						ExternalID: fmt.Sprintf("heimdall:refused:%d:%d:%s", repo.GitHubID, pr.Number, pr.HeadSHA),
+					}
+					check.Output.Title = "Heimdall Preview: configuration refused"
+					check.Output.Summary = body
+					_, err = s.writeCheck(ctx, repo, check)
+				}
 				return err
 			})
 			if err != nil {
@@ -160,12 +191,16 @@ func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.O
 			return d, err
 		}
 		body, check := Presentation(repo, e)
-		if e.BuildState == "pending" && e.DesiredState == "Running" {
+		if e.BuildState == "pending" || e.DesiredState == "Destroyed" {
 			pr, err := s.o.Store.GetPullRequest(ctx, p, repo.ID, e.PullRequest)
-			if err != nil {
+			if err != nil && !(e.DesiredState == "Destroyed" && errors.Is(err, domain.ErrNotFound)) {
 				return d, err
 			}
-			if pr.NeedsApproval && pr.HeadSHA == e.Commit && pr.ApprovedSHA != e.Commit {
+			if pr.State == "refused" || pr.Fork {
+				// A previous deployment may finish cleanup after the current
+				// head is refused. Its neutral check belongs to the old head.
+				body = refusal(pr)
+			} else if e.DesiredState == "Running" && pr.NeedsApproval && pr.HeadSHA == e.Commit && pr.ApprovedSHA != e.Commit {
 				// The normal status row can arrive after the onboarding notice.
 				// Keep the actionable command on the single edited comment.
 				body += "\nReview this commit, then have a maintainer comment `/heimdall approve " + e.Commit + "` before deploying.\n"
@@ -179,18 +214,7 @@ func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.O
 		}
 		// Each deployment has a check on its own commit. Never PATCH a prior
 		// commit's check with a new generation's result.
-		checkID := int64(0)
-		checks, err := s.o.GitHub.Checks(ctx, ref(repo), e.Commit)
-		if err != nil {
-			return d, err
-		}
-		for _, existing := range checks {
-			if existing.ExternalID == check.ExternalID && s.o.GitHub.OwnCheck(existing) {
-				checkID = existing.ID
-				break
-			}
-		}
-		checkID, err = s.o.GitHub.WriteCheck(ctx, ref(repo), checkID, check)
+		checkID, err := s.writeCheck(ctx, repo, check)
 		if err != nil {
 			return d, err
 		}

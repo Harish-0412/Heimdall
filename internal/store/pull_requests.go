@@ -129,16 +129,7 @@ func (s *Store) ObservePullRequest(ctx context.Context, p domain.Principal, o do
 		return e, err
 	case state != "open":
 		if e.DesiredState != "Destroyed" {
-			if string(e.Spec) == "{}" {
-				old := e.Version
-				e.Generation++
-				e.DesiredState = "Destroyed"
-				e.Phase = "Destroyed"
-				e.BuildState = "refused"
-				e, err = updateEnvironment(ctx, tx, e, old)
-			} else {
-				e, err = act(ctx, tx, p, e, domain.Action{Kind: "delete", Reason: "pull request " + state})
-			}
+			e, err = act(ctx, tx, p, e, domain.Action{Kind: "delete", Reason: "pull request " + state})
 			if err != nil {
 				return e, err
 			}
@@ -147,6 +138,18 @@ func (s *Store) ObservePullRequest(ctx context.Context, p domain.Principal, o do
 		if e.DesiredState == "Destroyed" {
 			if err = capacity(ctx, tx, p); err != nil {
 				return e, err
+			}
+			policy, policyErr := getPolicy(ctx, tx, p)
+			if policyErr != nil {
+				return e, policyErr
+			}
+			// Reopening is a new allocation. The old, possibly expired,
+			// deadline must not destroy it while its first build is pending.
+			e.ExpiresAt = time.Now().UTC().Add(policy.MaxTTL)
+			// Once cleanup is acknowledged there is no runtime to retain.
+			// Replaying a tombstone while CI is pending recreates a deleted CR.
+			if e.Phase == "Destroyed" {
+				e.Spec = raw(map[string]any{})
 			}
 		}
 		old := e.Version
@@ -239,20 +242,6 @@ func (s *Store) CommitBuild(ctx context.Context, p domain.Principal, b domain.Bu
 	if err != nil {
 		return e, err
 	}
-	if b.PolicySHA256 != "" {
-		var locked string
-		if err = tx.QueryRow(ctx, `SELECT tenant_id::text FROM heimdall.tenant_policy WHERE tenant_id=$1 FOR UPDATE`, p.TenantID).Scan(&locked); err != nil {
-			return e, translate(err)
-		}
-		policy, err := getPolicy(ctx, tx, p)
-		if err != nil {
-			return e, err
-		}
-		digest := sha256.Sum256(raw(policy))
-		if b.PolicySHA256 != hex.EncodeToString(digest[:]) {
-			return e, domain.ErrConflict
-		}
-	}
 	pr, err := getPullRequest(ctx, tx, b.RepositoryID, b.Number, true)
 	if err != nil {
 		return e, err
@@ -269,6 +258,21 @@ func (s *Store) CommitBuild(ctx context.Context, p domain.Principal, b domain.Bu
 	e, err = scanEnvironment(tx.QueryRow(ctx, `SELECT `+environmentColumns+` FROM heimdall.environments WHERE repository_id=$1 AND pull_request=$2 FOR UPDATE`, b.RepositoryID, b.Number))
 	if err != nil {
 		return e, err
+	}
+	// Lock the environment before tenant_policy, matching actions and expiry.
+	if b.PolicySHA256 != "" {
+		var locked string
+		if err = tx.QueryRow(ctx, `SELECT tenant_id::text FROM heimdall.tenant_policy WHERE tenant_id=$1 FOR UPDATE`, p.TenantID).Scan(&locked); err != nil {
+			return e, translate(err)
+		}
+		policy, err := getPolicy(ctx, tx, p)
+		if err != nil {
+			return e, err
+		}
+		digest := sha256.Sum256(raw(policy))
+		if b.PolicySHA256 != hex.EncodeToString(digest[:]) {
+			return e, domain.ErrConflict
+		}
 	}
 	// CI retries contain the same immutable artifacts, while the normalized
 	// projection's expiry is calculated by the server and can differ on replay.

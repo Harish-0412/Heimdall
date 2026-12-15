@@ -182,6 +182,7 @@ type fakeGitHub struct {
 	comment                                    githubapp.IssueComment
 	comments                                   []githubapp.IssueComment
 	checks                                     []githubapp.Check
+	lastCheck                                  githubapp.CheckUpdate
 	commentCreates, commentEdits, checkCreates int
 	checkFailure                               bool
 }
@@ -247,6 +248,7 @@ func (g *fakeGitHub) Checks(context.Context, githubapp.RepoRef, string) ([]githu
 }
 func (g *fakeGitHub) OwnCheck(c githubapp.Check) bool { return c.App.ID == 3 }
 func (g *fakeGitHub) WriteCheck(_ context.Context, _ githubapp.RepoRef, id int64, u githubapp.CheckUpdate) (int64, error) {
+	g.lastCheck = u
 	if g.checkFailure {
 		g.checkFailure = false
 		return 0, errors.New("crashed before ID persisted")
@@ -340,6 +342,32 @@ func TestForkAndConfigTrustRefused(t *testing.T) {
 			}
 			if len(m.observations) != 1 || m.observations[0].State != "refused" || m.observations[0].Message == "" || m.env.ID != "" {
 				t.Fatal("unsafe preview was accepted or silent")
+			}
+			notice := domain.Outbox{ID: 1, Kind: "github.notice", Payload: json.RawMessage(`{"repositoryID":"repo","pullRequest":101}`)}
+			p := principal("tenant", "github:outbox")
+			for range 2 {
+				if err := s.deliver(t.Context(), p, notice); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if g.commentCreates != 1 {
+				t.Fatal("duplicate refusal comments")
+			}
+			if tc == "fork" {
+				if g.checkCreates != 0 || !strings.Contains(g.comments[0].Body, "fork pull requests are disabled") {
+					t.Fatal("unexpected writes to fork check or missing explanation")
+				}
+				return
+			}
+			if g.checkCreates != 1 || g.lastCheck.Conclusion != "failure" || g.lastCheck.HeadSHA != testHead || g.lastCheck.DetailsURL != "" {
+				t.Fatalf("refusal check not bound to the refused commit: %+v", g.lastCheck)
+			}
+			m.env = domain.Environment{ID: "prior", RepositoryID: m.repo.ID, PullRequest: 101, Generation: 2, Commit: testBase, Phase: "Destroyed", DesiredState: "Destroyed", BuildState: "ready"}
+			if err := s.deliver(t.Context(), p, domain.Outbox{ID: 2, EnvironmentID: m.env.ID, Kind: "github.preview", Generation: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if g.commentCreates != 1 || !strings.Contains(g.comments[0].Body, "configuration refused") || !strings.Contains(g.comments[0].Body, testHead) || g.lastCheck.HeadSHA != testBase || g.lastCheck.Conclusion != "neutral" {
+				t.Fatal("late cleanup hid the current refusal or overwrote its check")
 			}
 		})
 	}
