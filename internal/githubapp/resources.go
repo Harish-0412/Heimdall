@@ -40,9 +40,11 @@ func (p PullRequest) Fork(repositoryID int64) bool {
 }
 
 type IssueComment struct {
-	ID   int64  `json:"id"`
-	Body string `json:"body"`
-	User struct {
+	ID       int64  `json:"id"`
+	Body     string `json:"body"`
+	IssueURL string `json:"issue_url"`
+	User     struct {
+		ID    int64  `json:"id"`
 		Login string `json:"login"`
 		Type  string `json:"type"`
 	} `json:"user"`
@@ -126,6 +128,10 @@ func (c *Client) Permission(ctx context.Context, r RepoRef, login string) (strin
 		Permission string `json:"permission"`
 	}
 	err := c.do(ctx, r, map[string]string{"metadata": "read"}, "GET", repoPath(r)+"collaborators/"+url.PathEscape(login)+"/permission", nil, &out)
+	if errors.Is(err, ErrNotFound) {
+		// A removed or unavailable collaborator cannot authorize a command.
+		return "none", nil
+	}
 	return out.Permission, err
 }
 func CanMaintain(permission string) bool {
@@ -198,6 +204,7 @@ func (c *Client) OwnCheck(check Check) bool { return check.App.ID == c.o.AppID }
 type CheckUpdate struct {
 	Name       string `json:"name"`
 	HeadSHA    string `json:"head_sha,omitempty"`
+	DetailsURL string `json:"details_url,omitempty"`
 	ExternalID string `json:"external_id"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion,omitempty"`

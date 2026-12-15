@@ -286,16 +286,24 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 	if len(fields) == 0 || fields[0] != "/heimdall" {
 		return s.o.Store.CompleteWebhook(ctx, p, d.DeliveryID, d.LeaseToken)
 	}
+	wantIssue := fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", r.FullName, m.PullRequest)
+	if c.ID != payload.Comment.ID || !strings.EqualFold(c.IssueURL, wantIssue) || c.User.ID <= 0 || c.User.Login == "" {
+		return s.o.Store.RecordCommand(ctx, p, d.DeliveryID, d.LeaseToken, r.ID, m.PullRequest, payload.Comment.ID, "heimdall", "denied", "")
+	}
 	permission, err := s.o.GitHub.Permission(ctx, ref(r), c.User.Login)
 	if err != nil {
 		return err
 	}
-	p.ActorID = "github:" + c.User.Login
+	p.ActorID = fmt.Sprintf("github:%s:%d", c.User.Login, c.User.ID)
 	reply := func(command, outcome, message string) error {
 		return s.o.Store.RecordCommand(ctx, p, d.DeliveryID, d.LeaseToken, r.ID, m.PullRequest, c.ID, command, outcome, message)
 	}
 	if !githubapp.CanMaintain(permission) {
-		return reply("heimdall", "denied", "This command requires current write, maintain, or admin permission on this repository.")
+		name := "heimdall"
+		if len(fields) > 1 && slices.Contains([]string{"delete", "extend", "reset", "retry", "scenario", "approve"}, fields[1]) {
+			name = fields[1]
+		}
+		return reply(name, "denied", "This command requires current write, maintain, or admin permission on this repository.")
 	}
 	if len(fields) < 2 {
 		return reply("heimdall", "invalid", "Use `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, or `/heimdall delete`.")
@@ -309,6 +317,9 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 		return reply(command, "denied", "This PR is closed or is from a fork; preview commands are unavailable.")
 	}
 	if command == "approve" {
+		if c.User.Type != "User" {
+			return reply(command, "denied", "A human maintainer must review and approve the current PR commit.")
+		}
 		if len(fields) != 3 || fields[2] != pr.Head.SHA {
 			return reply(command, "invalid", "Approval must name the full current PR head SHA: `/heimdall approve "+pr.Head.SHA+"`.")
 		}
@@ -330,7 +341,7 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 	if err != nil {
 		return err
 	}
-	action := domain.Action{Kind: command, DeliveryID: d.DeliveryID, LeaseToken: d.LeaseToken}
+	action := domain.Action{Kind: command, DeliveryID: d.DeliveryID, LeaseToken: d.LeaseToken, CommentID: c.ID}
 	switch command {
 	case "scenario":
 		if len(fields) != 3 || !config.ValidScenarioName(fields[2]) {

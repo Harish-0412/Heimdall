@@ -60,8 +60,9 @@ The build refreshes `public/docs` from repository documentation and copies four
 public contract/setup references. Deploy `dist/` to a static host with an
 `index.html` fallback for `/dashboard` deep links. Assets are root-relative.
 For live use, provide an HTTPS same-origin reverse proxy for `/v1`; the Vite
-development proxy is not part of the production bundle. Production sign-in,
-P6 live acceptance and P7–P10 launch validation remain separate work.
+development proxy is not part of the production bundle. The
+[P6 live run](../docs/p6-live-acceptance.md) used a private test registry.
+Production sign-in and P7–P10 launch validation remain separate work.
 
 ## Verification and launch rehearsal
 

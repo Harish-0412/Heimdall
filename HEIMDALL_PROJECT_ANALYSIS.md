@@ -59,7 +59,7 @@ I inventoried source, infrastructure, examples, tests and generated contracts, t
 | P3 controller | Implemented | Custom resource, admission checks, reconciliation, status, cleanup and multiple input sources. | Exercise upgrades, conflicting operations and degraded connectivity on the target cluster. |
 | P4 diagnoses | Implemented | Ranked failure explanations, stable codes, suggestions and bounded evidence. | Tune against pilot incidents and verify sensitive output handling. |
 | P5 control plane | Implemented | Tenant records, credentials, policy, environment API, events, agent protocol, audit and transient logs. | Hosted identity, routine administration and operational recovery are incomplete. |
-| P6 GitHub | Implemented with integration blockers | Webhook, FIFO worker, configuration trust, reusable build, OIDC callback, digest bundle, comments and checks. | Fix checkout paths and demonstrate the whole flow against a real installation. |
+| P6 GitHub | Real-repository criteria passed on 15 December | [Two previews](docs/p6-live-acceptance.md) verified the App, signed callbacks, exact-head approvals, isolation, denial, retry, reopen and cleanup. | Test the production ECR role, permanent HTTPS origin and reviewer access before launch. |
 | P7 access and isolation | Partial | Resource guardrails, policy, digest checks, secret references, network policies and restricted workloads. | Reviewer access, real network boundaries and end-to-end secret delivery need proof. |
 | P8 lifecycle and spend | Partial | Reset, retry, extension, delete, PR close, quotas, expiry metadata and orphan detection. | Reliable expiry, idle detection, sleep/wake, accounting and budget controls. |
 | P9 infrastructure | Partial | Agent Helm package, control images, Compose, webhook stack and registry role examples. | Reproducible production control plane and a validated customer cluster baseline. |
@@ -536,7 +536,9 @@ The eight-step ShopFlow plan set up guardrails and started dependencies first. I
 | `TestScenarios` | Requires the diagnostics Docker/kind harness. |
 | `TestLifecycle` | Requires the engine Docker/kind harness. |
 
-Docker and a usable Kubernetes context were unavailable. The Linux envtest suites were cross-compiled only. The kind lifecycle suites, dedicated fuzz runs, LocalStack queue integration, hosted CI jobs and actual customer gateway still need separate verification. The real GitHub App, AWS roles, ECR, SQS, EKS, customer DNS, certificates, access policy and production recovery remain unverified. No account was provisioned and no production deployment was attempted.
+**Original verification boundary, 13 December.** Docker and a usable Kubernetes context were unavailable. The Linux envtest suites were cross-compiled only. The kind lifecycle suites, dedicated fuzz runs, LocalStack queue integration, hosted CI jobs and actual customer gateway still need separate verification. The real GitHub App, AWS roles, ECR, SQS, EKS, customer DNS, certificates, access policy and production recovery remain unverified. No account was provisioned and no production deployment was attempted.
+
+**Follow-up, 15 December.** The [hosted CI run](https://github.com/Harish-0412/Heimdall/actions/runs/49312468814) passed all twelve jobs, including the five kind suites. The [P6 report](docs/p6-live-acceptance.md) records the subsequent real installation, accepted builds and recovery exercise. The tests used a private local registry and LocalStack. Production AWS, the customer gateway and DNS still need verification.
 
 ### Final recommendation
 

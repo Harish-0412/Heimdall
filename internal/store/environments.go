@@ -193,6 +193,18 @@ func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id strin
 	if err != nil {
 		return e, err
 	}
+	if action.DeliveryID != "" {
+		command := action.Kind
+		if action.Scenario != "" {
+			command = "scenario"
+		}
+		if err = audit(ctx, tx, p, "github.command", action.DeliveryID, map[string]any{
+			"repositoryId": e.RepositoryID, "pullRequest": e.PullRequest, "commentId": action.CommentID,
+			"command": command, "outcome": "accepted", "generation": e.Generation,
+		}); err != nil {
+			return e, err
+		}
+	}
 	if err = completeDelivery(ctx, tx, p, action.DeliveryID, action.LeaseToken); err != nil {
 		return e, err
 	}
@@ -204,6 +216,9 @@ func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id strin
 func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environment, action domain.Action) (domain.Environment, error) {
 	old := e.Version
 	oldGeneration := e.Generation
+	// A first PR waiting for CI has no runtime spec. Never manufacture an
+	// incomplete CR for it, or wait for an agent that has nothing to delete.
+	unbuilt := e.BuildState == "pending" && string(e.Spec) == "{}"
 	var reset *domain.ResetRequest
 	if (action.Scenario != "" || action.ReplayOf != 0) && action.Kind != "reset" {
 		return e, domain.ErrInvalidScenario
@@ -242,6 +257,9 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 		e.Generation++
 		e.DesiredState = "Destroyed"
 		e.Phase = "Destroying"
+		if unbuilt {
+			e.Phase = "Destroyed"
+		}
 		e.BuildState = "ready"
 		e.Status = raw(map[string]any{})
 	case "extend":
@@ -263,18 +281,25 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	if reset != nil {
 		baseline = reset.Inputs.DeploymentGeneration
 	}
-	e.Spec = actionSpec(e, action, baseline)
+	// A pending replacement build retains the prior deployed generation.
+	// Rewriting a prior projection on extend would approve a build early.
+	if !unbuilt && (e.BuildState != "pending" || action.Kind != "extend") {
+		e.Spec = actionSpec(e, action, baseline)
+	}
 	var err error
 	e, err = updateEnvironment(ctx, tx, e, old)
 	if err != nil {
 		return e, err
 	}
-	if e.Generation != oldGeneration {
+	if e.Generation != oldGeneration && !unbuilt {
 		if err = deployment(ctx, tx, p, e); err != nil {
 			return e, err
 		}
 	}
 	payload := map[string]any{"phase": e.Phase}
+	if action.Kind == "extend" || action.Kind == "delete" {
+		payload["expiresAt"] = e.ExpiresAt
+	}
 	if reset != nil {
 		payload["request"] = reset
 	}

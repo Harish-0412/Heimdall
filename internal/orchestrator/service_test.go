@@ -182,6 +182,7 @@ type fakeGitHub struct {
 	comment                                    githubapp.IssueComment
 	comments                                   []githubapp.IssueComment
 	checks                                     []githubapp.Check
+	lastCheck                                  githubapp.CheckUpdate
 	commentCreates, commentEdits, checkCreates int
 	checkFailure                               bool
 }
@@ -247,6 +248,7 @@ func (g *fakeGitHub) Checks(context.Context, githubapp.RepoRef, string) ([]githu
 }
 func (g *fakeGitHub) OwnCheck(c githubapp.Check) bool { return c.App.ID == 3 }
 func (g *fakeGitHub) WriteCheck(_ context.Context, _ githubapp.RepoRef, id int64, u githubapp.CheckUpdate) (int64, error) {
+	g.lastCheck = u
 	if g.checkFailure {
 		g.checkFailure = false
 		return 0, errors.New("crashed before ID persisted")
@@ -279,6 +281,8 @@ func setup(t *testing.T) (*Service, *memoryStore, *fakeGitHub) {
 	g.pr.Head.Repo = &githubapp.Repository{ID: 7}
 	g.pr.Base.Repo = &githubapp.Repository{ID: 7}
 	g.pr.User.Login = "alice"
+	g.comment.IssueURL = "https://api.github.com/repos/team/shop/issues/101"
+	g.comment.User.ID, g.comment.User.Type = 42, "User"
 	g.pr.UpdatedAt = time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 	p := config.DefaultPolicy()
 	p.AllowedSecrets = []string{}
@@ -339,6 +343,32 @@ func TestForkAndConfigTrustRefused(t *testing.T) {
 			if len(m.observations) != 1 || m.observations[0].State != "refused" || m.observations[0].Message == "" || m.env.ID != "" {
 				t.Fatal("unsafe preview was accepted or silent")
 			}
+			notice := domain.Outbox{ID: 1, Kind: "github.notice", Payload: json.RawMessage(`{"repositoryID":"repo","pullRequest":101}`)}
+			p := principal("tenant", "github:outbox")
+			for range 2 {
+				if err := s.deliver(t.Context(), p, notice); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if g.commentCreates != 1 {
+				t.Fatal("duplicate refusal comments")
+			}
+			if tc == "fork" {
+				if g.checkCreates != 0 || !strings.Contains(g.comments[0].Body, "fork pull requests are disabled") {
+					t.Fatal("unexpected writes to fork check or missing explanation")
+				}
+				return
+			}
+			if g.checkCreates != 1 || g.lastCheck.Conclusion != "failure" || g.lastCheck.HeadSHA != testHead || g.lastCheck.DetailsURL != "" {
+				t.Fatalf("refusal check not bound to the refused commit: %+v", g.lastCheck)
+			}
+			m.env = domain.Environment{ID: "prior", RepositoryID: m.repo.ID, PullRequest: 101, Generation: 2, Commit: testBase, Phase: "Destroyed", DesiredState: "Destroyed", BuildState: "ready"}
+			if err := s.deliver(t.Context(), p, domain.Outbox{ID: 2, EnvironmentID: m.env.ID, Kind: "github.preview", Generation: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if g.commentCreates != 1 || !strings.Contains(g.comments[0].Body, "configuration refused") || !strings.Contains(g.comments[0].Body, testHead) || g.lastCheck.HeadSHA != testBase || g.lastCheck.Conclusion != "neutral" {
+				t.Fatal("late cleanup hid the current refusal or overwrote its check")
+			}
 		})
 	}
 }
@@ -392,6 +422,43 @@ func TestResetCommandsRefuseAnOlderRevision(t *testing.T) {
 				t.Fatalf("reset of stale commit was not denied and audited: %+v, %v", m.actions, m.commands)
 			}
 		})
+	}
+}
+
+func TestCommandsBoundToCurrentIssueAndHumanApproval(t *testing.T) {
+	for _, tc := range []string{"foreign issue", "bot approval", "deleted user"} {
+		t.Run(tc, func(t *testing.T) {
+			s, m, g := setup(t)
+			g.baseline = nil
+			g.comment.ID, g.comment.User.Login, g.comment.Body = 11, "maintainer", "/heimdall approve "+testHead
+			switch tc {
+			case "foreign issue":
+				g.comment.IssueURL = "https://api.github.com/repos/team/shop/issues/102"
+			case "bot approval":
+				g.comment.User.Type = "Bot"
+			case "deleted user":
+				g.comment.User.ID = 0
+			}
+			if err := s.Process(t.Context(), message("untrusted", "issue_comment")); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.actions) > 0 || m.pr.ApprovedSHA != "" || len(m.commands) != 1 || !strings.Contains(m.commands[0], "denied") {
+				t.Fatalf("incorrect command result: %v", m.commands)
+			}
+		})
+	}
+}
+
+func TestCheckLinksOnlyToTheReadyPrimaryPreview(t *testing.T) {
+	e := domain.Environment{DesiredState: "Running", Phase: "Ready", BuildState: "ready",
+		Status: json.RawMessage(`{"urls":[{"service":"web","primary":true,"url":"https://web.preview.test"},{"service":"api","url":"https://api.preview.test"},{"service":"secret","primary":true,"url":"https://user:pass@private.test"},{"service":"z","primary":true,"url":"https://private.test/?token=secret"}]}`)}
+	body, check := Presentation(domain.Repository{}, e)
+	if check.DetailsURL != "https://web.preview.test" || !strings.Contains(body, check.DetailsURL) || strings.Contains(body, "private.test") {
+		t.Fatalf("unexpected preview check: %+v", check)
+	}
+	e.BuildState = "pending"
+	if body, check = Presentation(domain.Repository{}, e); check.DetailsURL != "" || strings.Contains(body, "preview.test") {
+		t.Fatal("a superseded preview URL was published")
 	}
 }
 

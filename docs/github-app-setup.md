@@ -1,8 +1,9 @@
 # Heimdall GitHub App setup
 
 The implementation uses its own GitHub App. The connected Codex App does not
-provide installation credentials to the Heimdall runtime. A new App has not yet
-been registered, and the live acceptance test remains pending that registration.
+provide installation credentials to the Heimdall runtime. A private test App
+has been registered for the acceptance repository. Use a separate App for
+your own deployment.
 
 The authorized test repository is
 [Harish-0412/Startup-Assisstant](https://github.com/Harish-0412/Startup-Assisstant)
@@ -22,6 +23,23 @@ requires an operator-controlled redirect listener that validates its random
 `state`, exchanges the temporary code with GitHub and saves credentials locally;
 never paste the returned private key or webhook secret into chat or source code.
 
+For GitHub.com, [the one-time registration helper](../scripts/register-github-app.mjs)
+implements the manifest exchange. Create an owner-only directory outside the
+checkout first (on Windows, restrict its ACL to your user). Run the following
+with Node 22 or later, replacing both paths and the name.
+
+```sh
+node scripts/register-github-app.mjs /absolute/private/directory https://api.example.org "My Heimdall Preview"
+```
+
+Open the printed loopback URL in your GitHub session. Review the private App
+permissions, confirm registration, and follow the printed installation link.
+The helper accepts one state-bound callback on 127.0.0.1. The new
+`github-app` subdirectory contains `app.json`, `private-key.pem` and
+`webhook-secret`. Point the runtime at the files as written, without adding a
+trailing newline. The helper uses the API's plural webhook route. Set a
+different destination when using Lambda.
+
 Manual registration is also supported and does not need that listener:
 
 1. Open [GitHub App registration](https://github.com/settings/apps/new) while
@@ -30,9 +48,11 @@ Manual registration is also supported and does not need that listener:
 2. Enable webhooks and enter the webhook HTTPS URL. Generate a random webhook
    secret of at least 32 bytes using a local password manager or secure random
    generator. Save it to a local secret file or AWS Secrets Manager.
-3. Set repository permissions to **Contents: read**, **Pull requests: write**,
+3. Set repository permissions to **Contents: read**, **Issues: read**,
+   **Pull requests: write**,
    **Checks: write**, **Actions: read**, and the mandatory **Metadata: read**.
-   Select the **Pull request** and **Issue comment** events. No organization,
+   Select the **Pull request** and **Issue comment** events. GitHub's manifest
+   registration requires Issues read access for issue comments. No organization,
    account, workflow-write, contents-write, or Actions-write scope is needed.
 4. Make the App private to your account. Register it, record its App ID, and
    generate/download an RSA private key. Store the key outside the checkout in
@@ -133,6 +153,14 @@ workflow pinned to `<trusted-commit-sha>`, the AWS role must require both:
 }
 ```
 
+The example uses a legacy repository segment. For an
+[immutable GitHub subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims),
+give the CloudFormation `Repository` parameter the exact
+`OWNER@OWNER_ID/REPOSITORY@REPOSITORY_ID` segment instead. The two IDs are
+checked against signed claims by the API. Keep the exact workflow suffix and
+audience in the role trust policy. Review registration and role trust after
+any repository rename or transfer. Do not replace either name or ID with a wildcard.
+
 Use an OIDC federated principal for `token.actions.githubusercontent.com` in the
 customer AWS account and only `sts:AssumeRoleWithWebIdentity`. Grant
 `ecr:GetAuthorizationToken` on `*` (the API requires that), and grant
@@ -187,6 +215,40 @@ The [SQS FIFO delivery rules](https://docs.aws.amazon.com/AWSSimpleQueueService/
 also require preserving order within a received batch; the consumer processes
 one message at a time and does not bypass a failed message.
 
+## Isolated acceptance without cloud credentials
+
+For a disposable test repository containing **only synthetic data**, use
+[the acceptance workflow](../.github/workflows/heimdall-acceptance.yml) in
+place of the ECR workflow. Pin the same reviewed commit in the caller and the
+test tenant's workflow registration. Its only input is `api-url`. The caller
+needs `contents: read` and `id-token: write`. Do not grant this workflow AWS
+access. It builds for Linux amd64, scans the image, pushes the bundle to an
+ephemeral registry, submits digests with a real Actions token and uploads the
+OCI blobs as a one-day Actions artifact. Users with access to the repository
+can read that artifact.
+
+1. Restrict the isolated tenant to `registry.heimdall.test:5016/heimdall-preview/`.
+   Run a private distribution registry accessible on loopback port 5016.
+   Map that hostname and port to the registry for the kind nodes and the agent.
+   Use the agent's explicit local plain HTTP option only on this isolated network.
+2. Verify the run ID, attempt, repository, successful conclusion and head SHA
+   against the control-plane build receipt and current PR. Download the
+   matching `heimdall-oci-RUN_ID-ATTEMPT` ZIP and compare its SHA-256 with
+   the GitHub artifact digest. Read the exact bundle and image references
+   from that environment's accepted deployment, never from PR text.
+3. On the registry host run
+   `python3 -I scripts/import-preview-artifact.py FILE.zip BUNDLE_REFERENCE IMAGE_REFERENCE ...`.
+   The importer checks every referenced digest, without extracting the ZIP,
+   and only writes to the loopback test registry. It verifies the stored
+   manifests by digest. Start or resume the agent once they are available.
+4. Check both the comment and the check's Details link against each private
+   route. Stop the test ingress and disable the App webhook after the run if
+   its HTTPS hostname is temporary.
+
+The extra transfer step is specific to this offline registry rehearsal.
+Customer ECR builds push directly to the registry used by the cluster. AWS
+role assumption and ECR access require a separate cloud test.
+
 ## Live acceptance procedure
 
 Use two disposable branches and PRs in the authorized repository; their actual
@@ -215,8 +277,9 @@ numbers will be assigned by GitHub (the plan's #101 and #102 are examples).
    are gone. Keep their delivery, deployment and audit history for the evidence.
 
 Record the App/installation IDs, actual PR URLs, environment IDs, generations
-and acceptance timestamps in the phase completion review. Until this procedure
-runs with the new Heimdall App, report live GitHub acceptance as pending.
+and acceptance timestamps in the phase completion review. The
+[December 2026 results](p6-live-acceptance.md) show the live GitHub tests,
+the isolated registry boundary and the fork coverage from automated tests.
 
 ## Rotation and recovery
 
