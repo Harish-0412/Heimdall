@@ -231,11 +231,11 @@ func (s *Store) ResolveInstallation(ctx context.Context, id int64) (string, erro
 	return *tenant, nil
 }
 
-const environmentColumns = `id,tenant_id::text,repository_id::text,cluster_id::text,name,pull_request,owner,commit_sha,version,generation,reset_nonce,desired_state,phase,build_state,spec,status,expires_at,created_at,updated_at`
+const environmentColumns = `id,tenant_id::text,repository_id::text,cluster_id::text,name,pull_request,owner,commit_sha,version,generation,reset_nonce,desired_state,phase,build_state,spec,status,expires_at,created_at,updated_at,expiry_warned_for`
 
 func scanEnvironment(row pgx.Row) (domain.Environment, error) {
 	var e domain.Environment
-	err := row.Scan(&e.ID, &e.TenantID, &e.RepositoryID, &e.ClusterID, &e.Name, &e.PullRequest, &e.Owner, &e.Commit, &e.Version, &e.Generation, &e.ResetNonce, &e.DesiredState, &e.Phase, &e.BuildState, &e.Spec, &e.Status, &e.ExpiresAt, &e.CreatedAt, &e.UpdatedAt)
+	err := row.Scan(&e.ID, &e.TenantID, &e.RepositoryID, &e.ClusterID, &e.Name, &e.PullRequest, &e.Owner, &e.Commit, &e.Version, &e.Generation, &e.ResetNonce, &e.DesiredState, &e.Phase, &e.BuildState, &e.Spec, &e.Status, &e.ExpiresAt, &e.CreatedAt, &e.UpdatedAt, &e.ExpiryWarnedFor)
 	return e, translate(err)
 }
 func getEnvironment(ctx context.Context, tx pgx.Tx, id string, lock bool) (domain.Environment, error) {

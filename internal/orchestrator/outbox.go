@@ -251,6 +251,8 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	}
 	if e.DesiredState == "Destroyed" {
 		b.WriteString("Preview cleanup is complete when the status is Destroyed.\n\n")
+	} else if e.ExpiryWarnedFor != nil && e.ExpiryWarnedFor.Equal(e.ExpiresAt) {
+		b.WriteString("**Expiry warning** · This preview is scheduled for automatic cleanup within four hours. A maintainer can use `/heimdall extend 2h`.\n\n")
 	}
 	type endpoint struct {
 		Service string `json:"service"`

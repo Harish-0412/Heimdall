@@ -300,6 +300,9 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	if action.Kind == "extend" || action.Kind == "delete" {
 		payload["expiresAt"] = e.ExpiresAt
 	}
+	if p.Kind == "lifecycle" {
+		payload["reason"] = action.Reason
+	}
 	if reset != nil {
 		payload["request"] = reset
 	}

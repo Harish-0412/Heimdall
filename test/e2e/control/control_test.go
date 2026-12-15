@@ -26,6 +26,8 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/controlapi/gen"
 	"github.com/heimdall-dev/heimdall/internal/controlclient"
 	"github.com/heimdall-dev/heimdall/internal/domain"
+	"github.com/heimdall-dev/heimdall/internal/lifecycle"
+	"github.com/heimdall-dev/heimdall/internal/store"
 	"github.com/heimdall-dev/heimdall/internal/store/storetest"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -192,6 +194,10 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	}
 	e.handler.Store(controlapi.New(e.f.Store, controlapi.Options{}).Handler())
 	e.timeline(one.Id) // History survives replacement of the API process.
+	one, two = e.read(one.Id), e.read(two.Id)
+	if !two.ExpiresAt.After(one.ExpiresAt.Add(time.Second)) {
+		t.Fatal("second preview lost its extension")
+	}
 	// Authoritative API outage exceeds several sweep passes and the configured
 	// grace period. Unknown desired state must never become an empty set.
 	e.offline.Store(true)
@@ -203,12 +209,22 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	if actual.Spec.DesiredState != v1alpha1.DesiredRunning {
 		t.Fatal("source outage changed desired state")
 	}
+	// Restart the deadline scanner on a fresh restricted connection while the
+	// agent still cannot fetch intent. Advance only the scanner's clock.
+	worker, err := store.New(ctx, e.f.AppDSN)
+	e.must(err)
+	_, err = lifecycle.Sweep(ctx, worker, one.ExpiresAt.Add(time.Second))
+	worker.Close()
+	e.must(err)
+	intent, err := e.f.Store.GetEnvironment(ctx, e.f.Principal, one.Id)
+	e.must(err)
+	if intent.Phase != "Destroying" || intent.Generation != one.Generation+1 || intent.DesiredState != "Destroyed" {
+		t.Fatalf("restarted expiry worker lost intent: %+v", intent)
+	}
+	e.must(e.k.Get(ctx, types.NamespacedName{Name: namespace}, &ns))
 	e.offline.Store(false)
 	two = e.ready(two.Id, two.Generation, 2*time.Minute)
-	t.Log("agent and API restart recovered; API outage preserved both previews")
-	one = e.read(one.Id)
-	one = e.action(one, "delete")
-	e.wait(one.Id, "Destroyed", one.Generation, 5*time.Minute)
+	e.wait(one.Id, "Destroyed", intent.Generation, 5*time.Minute)
 	e.eventually("deleted preview namespace fully removed", 2*time.Minute, func() bool { return apierrors.IsNotFound(e.k.Get(ctx, types.NamespacedName{Name: namespace}, &ns)) })
 	var fixture corev1.ConfigMap
 	e.eventually("deleted preview fixture removed", time.Minute, func() bool {
@@ -226,7 +242,7 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	e.wait(two.Id, "Destroyed", two.Generation, 5*time.Minute)
 	policy.MaxServices = originalMaxServices
 	e.request("PUT", "/v1/policy", policy, "", 200, nil)
-	t.Log("API delete removed first preview while the second stayed Ready; cleanup also succeeded after policy tightened")
+	t.Log("durable expiry removed the first preview after the outage, the extended peer stayed Ready and manual cleanup succeeded after policy tightened")
 }
 
 func (e *live) install(agentURL string) {

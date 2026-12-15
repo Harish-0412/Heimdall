@@ -594,6 +594,26 @@ func TestPresentationNeverIncludesRawLogs(t *testing.T) {
 	}
 }
 
+func TestExpiryWarningFollowsDeadline(t *testing.T) {
+	_, m, _ := setup(t)
+	at := time.Now().Add(time.Hour)
+	e := domain.Environment{ID: "test", Commit: testHead, Generation: 1, Phase: "Ready", DesiredState: "Running", BuildState: "ready", ExpiresAt: at, ExpiryWarnedFor: &at}
+	body, check := Presentation(m.repo, e)
+	if !strings.Contains(body, "Expiry warning") || !strings.Contains(body, "/heimdall extend 2h") || !strings.Contains(check.Output.Summary, "Expiry warning") {
+		t.Fatal("deadline missing from check or comment")
+	}
+	e.ExpiresAt = at.Add(6 * time.Hour)
+	body, _ = Presentation(m.repo, e)
+	if strings.Contains(body, "Expiry warning") {
+		t.Fatal("warning survived extension")
+	}
+	e.ExpiresAt, e.DesiredState, e.Phase = at, "Destroyed", "Destroying"
+	body, _ = Presentation(m.repo, e)
+	if strings.Contains(body, "Expiry warning") {
+		t.Fatal("deletion still advertises warning")
+	}
+}
+
 func TestNarrowPRFitsTightenedPolicyEvenWhenBaselineExceedsIt(t *testing.T) {
 	for _, cpu := range []string{"200m", "300m"} {
 		t.Run(cpu, func(t *testing.T) {

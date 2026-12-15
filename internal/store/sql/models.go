@@ -95,25 +95,26 @@ type HeimdallDiagnosis struct {
 }
 
 type HeimdallEnvironment struct {
-	ID           string             `json:"id"`
-	TenantID     pgtype.UUID        `json:"tenant_id"`
-	RepositoryID pgtype.UUID        `json:"repository_id"`
-	ClusterID    pgtype.UUID        `json:"cluster_id"`
-	Name         string             `json:"name"`
-	PullRequest  int64              `json:"pull_request"`
-	Owner        string             `json:"owner"`
-	CommitSha    string             `json:"commit_sha"`
-	Version      int64              `json:"version"`
-	Generation   int64              `json:"generation"`
-	ResetNonce   int64              `json:"reset_nonce"`
-	DesiredState string             `json:"desired_state"`
-	Phase        string             `json:"phase"`
-	BuildState   string             `json:"build_state"`
-	Spec         []byte             `json:"spec"`
-	Status       []byte             `json:"status"`
-	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ID              string             `json:"id"`
+	TenantID        pgtype.UUID        `json:"tenant_id"`
+	RepositoryID    pgtype.UUID        `json:"repository_id"`
+	ClusterID       pgtype.UUID        `json:"cluster_id"`
+	Name            string             `json:"name"`
+	PullRequest     int64              `json:"pull_request"`
+	Owner           string             `json:"owner"`
+	CommitSha       string             `json:"commit_sha"`
+	Version         int64              `json:"version"`
+	Generation      int64              `json:"generation"`
+	ResetNonce      int64              `json:"reset_nonce"`
+	DesiredState    string             `json:"desired_state"`
+	Phase           string             `json:"phase"`
+	BuildState      string             `json:"build_state"`
+	Spec            []byte             `json:"spec"`
+	Status          []byte             `json:"status"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ExpiryWarnedFor pgtype.Timestamptz `json:"expiry_warned_for"`
 }
 
 type HeimdallEvent struct {
