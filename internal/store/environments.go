@@ -283,7 +283,7 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	}
 	// A pending replacement build retains the prior deployed generation.
 	// Rewriting a prior projection on extend would approve a build early.
-	if !unbuilt && !(e.BuildState == "pending" && action.Kind == "extend") {
+	if !unbuilt && (e.BuildState != "pending" || action.Kind != "extend") {
 		e.Spec = actionSpec(e, action, baseline)
 	}
 	var err error

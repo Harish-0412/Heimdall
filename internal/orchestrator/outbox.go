@@ -193,7 +193,7 @@ func (s *Service) deliver(ctx context.Context, p domain.Principal, item domain.O
 		body, check := Presentation(repo, e)
 		if e.BuildState == "pending" || e.DesiredState == "Destroyed" {
 			pr, err := s.o.Store.GetPullRequest(ctx, p, repo.ID, e.PullRequest)
-			if err != nil && !(e.DesiredState == "Destroyed" && errors.Is(err, domain.ErrNotFound)) {
+			if err != nil && (e.DesiredState != "Destroyed" || !errors.Is(err, domain.ErrNotFound)) {
 				return d, err
 			}
 			if pr.State == "refused" || pr.Fork {
