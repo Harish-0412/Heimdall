@@ -219,6 +219,16 @@ type Action struct {
 // ActionAction defines model for Action.Action.
 type ActionAction string
 
+// ActivityReport defines model for ActivityReport.
+type ActivityReport struct {
+	ActiveJobs int64     `json:"activeJobs"`
+	Generation int64     `json:"generation"`
+	InFlight   int64     `json:"inFlight"`
+	ObservedAt time.Time `json:"observedAt"`
+	QueueDepth int64     `json:"queueDepth"`
+	Requests   int64     `json:"requests"`
+}
+
 // AgentRegistration defines model for AgentRegistration.
 type AgentRegistration struct {
 	ClusterID string `json:"clusterID"`
@@ -280,21 +290,26 @@ type Enrollment struct {
 
 // Environment defines model for Environment.
 type Environment struct {
-	ClusterID    string                  `json:"clusterID"`
-	CreatedAt    time.Time               `json:"createdAt"`
-	DesiredState EnvironmentDesiredState `json:"desiredState"`
-	ExpiresAt    time.Time               `json:"expiresAt"`
-	Generation   int64                   `json:"generation"`
-	Id           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	Phase        string                  `json:"phase"`
-	RepositoryID string                  `json:"repositoryID"`
-	ResetNonce   int64                   `json:"resetNonce"`
-	Spec         JSON                    `json:"spec"`
-	Status       JSON                    `json:"status"`
-	TenantID     string                  `json:"tenantID"`
-	UpdatedAt    time.Time               `json:"updatedAt"`
-	Version      int64                   `json:"version"`
+	ActivityObservedAt *time.Time              `json:"activityObservedAt,omitempty"`
+	ClusterID          string                  `json:"clusterID"`
+	CreatedAt          time.Time               `json:"createdAt"`
+	DesiredState       EnvironmentDesiredState `json:"desiredState"`
+	ExpiresAt          time.Time               `json:"expiresAt"`
+	Generation         int64                   `json:"generation"`
+	Id                 string                  `json:"id"`
+	IdleSince          *time.Time              `json:"idleSince,omitempty"`
+	Name               string                  `json:"name"`
+	Phase              string                  `json:"phase"`
+	RepositoryID       string                  `json:"repositoryID"`
+	ResetNonce         int64                   `json:"resetNonce"`
+
+	// SleepAfterSeconds Zero disables idle sleep.
+	SleepAfterSeconds *int64    `json:"sleepAfterSeconds,omitempty"`
+	Spec              JSON      `json:"spec"`
+	Status            JSON      `json:"status"`
+	TenantID          string    `json:"tenantID"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+	Version           int64     `json:"version"`
 }
 
 // EnvironmentDesiredState defines model for Environment.DesiredState.
@@ -533,6 +548,9 @@ type StreamTimelineParams struct {
 // GithubWebhookJSONBody defines parameters for GithubWebhook.
 type GithubWebhookJSONBody map[string]interface{}
 
+// PushActivityJSONRequestBody defines body for PushActivity for application/json ContentType.
+type PushActivityJSONRequestBody = ActivityReport
+
 // PushStatusJSONRequestBody defines body for PushStatus for application/json ContentType.
 type PushStatusJSONRequestBody = StatusUpdate
 
@@ -648,6 +666,18 @@ type ClientInterface interface {
 
 	// PullDesired performs a GET /v1/agent/desired (the `PullDesired` operationId) request.
 	PullDesired(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PushActivityWithBody performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	PushActivityWithBody(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PushActivity performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+	// Takes a body of the `application/json` content type.
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	PushActivity(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PushStatusWithBody performs a POST /v1/agent/environments/{environmentID}/status (the `PushStatus` operationId) request,
 	// with any type of body and a specified content type.
@@ -823,6 +853,38 @@ func (c *Client) Ready(ctx context.Context, reqEditors ...RequestEditorFn) (*htt
 // PullDesired performs a GET /v1/agent/desired (the `PullDesired` operationId) request.
 func (c *Client) PullDesired(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPullDesiredRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PushActivityWithBody performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+// with any type of body and a specified content type.
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+func (c *Client) PushActivityWithBody(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPushActivityRequestWithBody(c.Server, environmentID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PushActivity performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+// Takes a body of the `application/json` content type.
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+func (c *Client) PushActivity(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPushActivityRequest(c.Server, environmentID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1394,6 +1456,53 @@ func NewPullDesiredRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewPushActivityRequest calls the generic PushActivity builder with application/json body
+func NewPushActivityRequest(server string, environmentID EnvironmentID, body PushActivityJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPushActivityRequestWithBody(server, environmentID, "application/json", bodyReader)
+}
+
+// NewPushActivityRequestWithBody constructs an http.Request for the PushActivity method, with any body, and a specified content type
+func NewPushActivityRequestWithBody(server string, environmentID EnvironmentID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "environmentID", environmentID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/agent/environments/%s/activity", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -2497,6 +2606,20 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	PullDesiredWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*PullDesiredResponse, error)
 
+	// PushActivityWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	PushActivityWithBodyWithResponse(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PushActivityResponse, error)
+
+	// PushActivityWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	PushActivityWithResponse(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*PushActivityResponse, error)
+
 	// PushStatusWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/status (the `PushStatus` operationId) request,
 	// with any type of body and a specified content type.
 	//
@@ -2805,6 +2928,54 @@ func (r PullDesiredResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r PullDesiredResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PushActivityResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r PushActivityResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r PushActivityResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PushActivityResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PushActivityResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PushActivityResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PushActivityResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -3913,6 +4084,32 @@ func (c *ClientWithResponses) PullDesiredWithResponse(ctx context.Context, reqEd
 	return ParsePullDesiredResponse(rsp)
 }
 
+// PushActivityWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+// with any type of body and a specified content type.
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) PushActivityWithBodyWithResponse(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PushActivityResponse, error) {
+	rsp, err := c.PushActivityWithBody(ctx, environmentID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePushActivityResponse(rsp)
+}
+
+// PushActivityWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+func (c *ClientWithResponses) PushActivityWithResponse(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*PushActivityResponse, error) {
+	rsp, err := c.PushActivity(ctx, environmentID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePushActivityResponse(rsp)
+}
+
 // PushStatusWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/status (the `PushStatus` operationId) request,
 // with any type of body and a specified content type.
 //
@@ -4372,6 +4569,42 @@ func ParsePullDesiredResponse(rsp *http.Response) (*PullDesiredResponse, error) 
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePushActivityResponse parses an HTTP response from a PushActivityWithResponse call
+func ParsePushActivityResponse(rsp *http.Response) (*PushActivityResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PushActivityResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
@@ -5136,6 +5369,9 @@ type ServerInterface interface {
 	// (GET /v1/agent/desired)
 	PullDesired(w http.ResponseWriter, r *http.Request)
 
+	// (POST /v1/agent/environments/{environmentID}/activity)
+	PushActivity(w http.ResponseWriter, r *http.Request, environmentID EnvironmentID)
+
 	// (POST /v1/agent/environments/{environmentID}/status)
 	PushStatus(w http.ResponseWriter, r *http.Request, environmentID EnvironmentID)
 
@@ -5222,6 +5458,11 @@ func (_ Unimplemented) Ready(w http.ResponseWriter, r *http.Request) {
 
 // (GET /v1/agent/desired)
 func (_ Unimplemented) PullDesired(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (POST /v1/agent/environments/{environmentID}/activity)
+func (_ Unimplemented) PushActivity(w http.ResponseWriter, r *http.Request, environmentID EnvironmentID) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5382,6 +5623,32 @@ func (siw *ServerInterfaceWrapper) PullDesired(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PullDesired(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PushActivity operation middleware
+func (siw *ServerInterfaceWrapper) PushActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "environmentID" -------------
+	var environmentID EnvironmentID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "environmentID", chi.URLParam(r, "environmentID"), &environmentID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "environmentID", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PushActivity(w, r, environmentID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6251,6 +6518,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/v1/agent/desired", wrapper.PullDesired)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agent/environments/{environmentID}/activity", wrapper.PushActivity)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/agent/environments/{environmentID}/status", wrapper.PushStatus)
 	})
 	r.Group(func(r chi.Router) {
@@ -6280,74 +6550,78 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

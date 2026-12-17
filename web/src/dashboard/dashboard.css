@@ -1141,6 +1141,9 @@ body:has(.flight-deck) {
   margin-top: 12px;
   width: 100%;
 }
+.fd-preview-url .fd-idle {
+  margin-top: 12px;
+}
 .flight-deck .fd-status.sleeping {
   color: #53468a;
 }

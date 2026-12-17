@@ -140,7 +140,8 @@ func (s *Store) CreateEnvironment(ctx context.Context, p domain.Principal, input
 		return e, err
 	}
 	e.Spec = mutateSpec(e)
-	if _, err = tx.Exec(ctx, `UPDATE heimdall.environments SET spec=$2 WHERE id=$1`, e.ID, e.Spec); err != nil {
+	e.SleepAfterSeconds = sleepAfter(e)
+	if _, err = tx.Exec(ctx, `UPDATE heimdall.environments SET spec=$2, sleep_after_seconds=$3 WHERE id=$1`, e.ID, e.Spec, e.SleepAfterSeconds); err != nil {
 		return e, err
 	}
 	if err = deployment(ctx, tx, p, e); err != nil {
@@ -164,7 +165,15 @@ func (s *Store) CreateEnvironment(ctx context.Context, p domain.Principal, input
 	return e, tx.Commit(ctx)
 }
 func updateEnvironment(ctx context.Context, tx pgx.Tx, e domain.Environment, version int64) (domain.Environment, error) {
-	return scanEnvironment(tx.QueryRow(ctx, `UPDATE heimdall.environments SET commit_sha=$2,generation=$3,reset_nonce=$4,desired_state=$5,phase=$6,build_state=$7,spec=$8,status=$9,expires_at=$10,version=version+1,updated_at=now() WHERE id=$1 AND version=$11 RETURNING `+environmentColumns, e.ID, e.Commit, e.Generation, e.ResetNonce, e.DesiredState, e.Phase, e.BuildState, e.Spec, e.Status, e.ExpiresAt, version))
+	if e.Phase == "Pending" {
+		e.SleepAfterSeconds = sleepAfter(e)
+	}
+	return scanEnvironment(tx.QueryRow(ctx, `UPDATE heimdall.environments SET
+		commit_sha=$2,generation=$3,reset_nonce=$4,desired_state=$5,phase=$6,build_state=$7,
+		spec=$8,status=$9,expires_at=$10,version=version+1,updated_at=now(),sleep_after_seconds=$12,
+		idle_since=CASE WHEN generation=$3 AND phase='Ready' AND $6='Ready' THEN idle_since END,
+		activity_observed_at=CASE WHEN generation=$3 AND phase='Ready' AND $6='Ready' THEN activity_observed_at END
+		WHERE id=$1 AND version=$11 RETURNING `+environmentColumns, e.ID, e.Commit, e.Generation, e.ResetNonce, e.DesiredState, e.Phase, e.BuildState, e.Spec, e.Status, e.ExpiresAt, version, e.SleepAfterSeconds))
 }
 func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id string, expectedVersion int64, action domain.Action, key string) (domain.Environment, error) {
 	if err := requireHuman(p); err != nil {

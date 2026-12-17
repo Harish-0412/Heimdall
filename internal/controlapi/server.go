@@ -42,6 +42,7 @@ type Repository interface {
 	ListEnvironments(context.Context, domain.Principal, domain.Page) ([]domain.Environment, error)
 	ActEnvironment(context.Context, domain.Principal, string, int64, domain.Action, string) (domain.Environment, error)
 	ReportStatus(context.Context, domain.Principal, string, domain.StatusUpdate) (domain.Environment, error)
+	ReportActivity(context.Context, domain.Principal, string, domain.Activity) error
 	Timeline(context.Context, domain.Principal, string, int64, int) ([]domain.Event, error)
 	ResetRuns(context.Context, domain.Principal, string, int64) (domain.ResetHistory, error)
 	Snapshot(context.Context, domain.Principal) (domain.DesiredSnapshot, error)
@@ -244,6 +245,8 @@ func (s *Server) err(w http.ResponseWriter, r *http.Request, err error) {
 		s.fail(w, r, 409, "state.invalid_transition", "This action is not valid in the environment's current state")
 	case errors.Is(err, domain.ErrQuotaExceeded):
 		s.fail(w, r, 409, "policy.quota_exceeded", "The tenant environment quota was exceeded")
+	case errors.Is(err, domain.ErrActivity):
+		s.fail(w, r, 400, "activity.invalid", "Report all four non-negative counters for a fresh, ordered 60-second observation")
 	default:
 		s.opts.Logger.ErrorContext(r.Context(), "API storage operation failed", "request_id", requestID(r), "error", redact.Patterns(err.Error()))
 		s.fail(w, r, 503, "api.unavailable", "The control plane is temporarily unavailable; retry with the same idempotency key")
@@ -500,7 +503,7 @@ func toEnvironment(e domain.Environment) gen.Environment {
 	if len(status) == 0 {
 		status = json.RawMessage(`{}`)
 	}
-	return gen.Environment{Id: e.ID, TenantID: e.TenantID, RepositoryID: e.RepositoryID, ClusterID: e.ClusterID, Name: e.Name, Version: e.Version, Generation: e.Generation, ResetNonce: e.ResetNonce, DesiredState: gen.EnvironmentDesiredState(e.DesiredState), Phase: e.Phase, Spec: e.Spec, Status: status, ExpiresAt: e.ExpiresAt, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt}
+	return gen.Environment{Id: e.ID, TenantID: e.TenantID, RepositoryID: e.RepositoryID, ClusterID: e.ClusterID, Name: e.Name, Version: e.Version, Generation: e.Generation, ResetNonce: e.ResetNonce, DesiredState: gen.EnvironmentDesiredState(e.DesiredState), Phase: e.Phase, SleepAfterSeconds: &e.SleepAfterSeconds, ActivityObservedAt: e.ActivityObservedAt, IdleSince: e.IdleSince, Spec: e.Spec, Status: status, ExpiresAt: e.ExpiresAt, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt}
 }
 func toEvent(e domain.Event) gen.Event {
 	data := e.Payload

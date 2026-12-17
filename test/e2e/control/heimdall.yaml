@@ -53,4 +53,4 @@ smokeTests:
     command: curl --fail http://api:8080/health
   - name: storefront
     command: curl --fail http://web:3000/
-preview: {ttl: 48h, visibility: private}
+preview: {ttl: 48h, sleepAfter: 10m, visibility: private}

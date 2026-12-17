@@ -176,6 +176,19 @@ paths:
       responses:
         '200': {description: 'Complete authoritative desired set for authenticated cluster; any error is unknown, never empty', content: {application/json: {schema: {$ref: '#/components/schemas/DesiredSnapshot'}}}}
         default: {$ref: '#/components/responses/Error'}
+  /v1/agent/environments/{environmentID}/activity:
+    parameters:
+      - {$ref: '#/components/parameters/EnvironmentID'}
+    post:
+      operationId: pushActivity
+      description: Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ActivityReport'}}}
+      responses:
+        '204': {description: Accepted. Pull desired state to observe a resulting sleep.}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/agent/environments/{environmentID}/status:
     parameters:
       - {$ref: '#/components/parameters/EnvironmentID'}
@@ -296,6 +309,9 @@ components:
         generation: {type: integer, format: int64}
         resetNonce: {type: integer, format: int64}
         desiredState: {type: string, enum: [Running, Sleeping, Destroyed]}
+        sleepAfterSeconds: {type: integer, format: int64, minimum: 0, description: Zero disables idle sleep.}
+        activityObservedAt: {type: string, format: date-time}
+        idleSince: {type: string, format: date-time}
         phase: {type: string}
         spec: {$ref: '#/components/schemas/JSON'}
         status: {$ref: '#/components/schemas/JSON'}
@@ -480,6 +496,17 @@ components:
         tenantSlug: {type: string}
         environments: {type: array, items: {$ref: '#/components/schemas/Environment'}}
         policy: {$ref: '#/components/schemas/Policy'}
+    ActivityReport:
+      type: object
+      additionalProperties: false
+      required: [generation, observedAt, requests, inFlight, activeJobs, queueDepth]
+      properties:
+        generation: {type: integer, format: int64, minimum: 1}
+        observedAt: {type: string, format: date-time}
+        requests: {type: integer, format: int64, minimum: 0}
+        inFlight: {type: integer, format: int64, minimum: 0}
+        activeJobs: {type: integer, format: int64, minimum: 0}
+        queueDepth: {type: integer, format: int64, minimum: 0}
     StatusUpdate:
       type: object
       additionalProperties: false

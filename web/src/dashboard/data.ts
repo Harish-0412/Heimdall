@@ -155,6 +155,9 @@ export interface Environment {
   generation: number;
   resetNonce: number;
   desiredState: "Running" | "Sleeping" | "Destroyed";
+  sleepAfterSeconds?: number;
+  activityObservedAt?: string;
+  idleSince?: string;
   phase: string;
   spec: RawSpec;
   status: EnvironmentStatus;
@@ -496,6 +499,9 @@ function isEnvironment(value: unknown): value is Environment {
       integer(value[key]),
     ) &&
     desiredState(value.desiredState) &&
+    optional(value, "sleepAfterSeconds", integer) &&
+    optional(value, "activityObservedAt", date) &&
+    optional(value, "idleSince", date) &&
     isRawSpec(value.spec) &&
     isEnvironmentStatus(value.status)
   );

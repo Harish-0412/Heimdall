@@ -211,6 +211,22 @@ function StageStrip({
     </div>
   );
 }
+function IdleNotice({ env }: { env: Environment }) {
+  if (env.phase !== "Ready" || !env.sleepAfterSeconds) return null;
+  const observed = Date.parse(env.activityObservedAt ?? "");
+  const fresh = Number.isFinite(observed) && Date.now() - observed <= 60_000;
+  const minutes = Math.ceil(env.sleepAfterSeconds / 60);
+  const measured = env.idleSince
+    ? Math.max(0, Math.floor((observed - Date.parse(env.idleSince)) / 60_000))
+    : 0;
+  return (
+    <p className="fd-small fd-idle">
+      {fresh
+        ? `Idle for ${measured} of ${minutes} min · manual wake after sleep`
+        : `Auto-sleep waits for fresh activity data. The idle limit is ${minutes} min.`}
+    </p>
+  );
+}
 function Status({ phase }: { phase: string }) {
   return (
     <span className={`fd-status ${phaseClass(phase)}`}>
@@ -664,6 +680,7 @@ function Inspector({
                       : "An address appears when reported by the agent."}
                 </p>
               )}
+              <IdleNotice env={env} />
               {((currentReady && env.desiredState === "Running") ||
                 (dormant && ["Sleeping", "Failed"].includes(env.phase))) && (
                 <button

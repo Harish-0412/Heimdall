@@ -30,6 +30,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/lifecycle"
 	"github.com/heimdall-dev/heimdall/internal/store"
 	"github.com/heimdall-dev/heimdall/internal/store/storetest"
+	"github.com/jackc/pgx/v5"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,6 +54,7 @@ type live struct {
 	seedSHA   string
 	bundleRef string
 	offline   atomic.Bool
+	idle      atomic.Pointer[gen.Environment]
 	handler   atomic.Value
 }
 
@@ -96,6 +98,10 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(503)
 			_, _ = io.WriteString(w, `{"code":"api.unavailable","message":"temporary test outage"}`)
+			return
+		}
+		if r.URL.Path == "/api/v1/query" {
+			e.activityMetrics(w, r)
 			return
 		}
 		e.handler.Load().(http.Handler).ServeHTTP(w, r)
@@ -172,6 +178,7 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	}
 	e.tail(two.Id)
 	e.verifyPeerIsolation(two, func() { e.replayScenario(one.Id, run) })
+	e.verifyIdle(e.read(one.Id))
 	// A first-build registry failure is visible through the API even before a
 	// PreviewEnvironment exists, and can still be deleted without its bundle.
 	missing := e.createWithBundle("env-503", 503, e.bundleRef[:strings.LastIndex(e.bundleRef, "@")+1]+"sha256:"+strings.Repeat("0", 64))
@@ -246,6 +253,52 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	t.Log("durable expiry removed the first preview after the outage, the extended peer stayed Ready and manual cleanup succeeded after policy tightened")
 }
 
+// Serve representative recording-rule samples to the actual in-cluster
+// agent. No sample is published for the other preview.
+func (e *live) activityMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" || !strings.Contains(r.URL.Query().Get("query"), e.f.Cluster.ID) {
+		e.t.Error("invalid or credential-bearing activity request")
+		http.Error(w, "bad query", 400)
+		return
+	}
+	result := []map[string]any{}
+	if env := e.idle.Load(); env != nil {
+		now := time.Now().Add(-2 * time.Second).Unix()
+		for _, signal := range []string{"requests", "in_flight", "active_jobs", "queue_depth"} {
+			labels := map[string]string{"cluster_id": e.f.Cluster.ID, "environment_id": env.Id, "generation": fmt.Sprint(env.Generation), "signal": signal}
+			result = append(result, map[string]any{"metric": labels, "values": [][]any{{now, "0"}}})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
+}
+
+func (e *live) verifyIdle(env gen.Environment) {
+	ctx := e.t.Context()
+	if env.SleepAfterSeconds == nil || *env.SleepAfterSeconds != 600 || env.ResetNonce < 2 {
+		e.t.Fatal("scenario replay or idle threshold missing")
+	}
+	// Accelerate just the elapsed quiet interval in the disposable database.
+	// The last observation, sleep decision, cluster operations and wake are live.
+	conn, err := pgx.Connect(ctx, e.f.AdminDSN)
+	e.must(err)
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, `UPDATE heimdall.environments SET idle_since=clock_timestamp()-interval '11 minutes',activity_observed_at=clock_timestamp()-interval '5 seconds' WHERE id=$1 AND generation=$2`, env.Id, env.Generation)
+	e.must(err)
+	e.idle.Store(&env)
+	sleep := e.wait(env.Id, "Sleeping", env.Generation+1, 4*time.Minute)
+	e.idle.Store(nil)
+	wake := e.action(sleep, "wake")
+	awake := e.ready(env.Id, wake.Generation, 4*time.Minute)
+	if awake.ResetNonce != env.ResetNonce || awake.IdleSince != nil || !awake.ExpiresAt.Equal(env.ExpiresAt) {
+		e.t.Fatal("automatic sleep or manual wake lost the reset or expiry")
+	}
+	var history gen.ResetHistory
+	e.request("GET", "/v1/environments/"+env.Id+"/runs", nil, "", 200, &history)
+	if len(history.Items) != 2 {
+		e.t.Fatalf("wake replayed a scenario: %d runs", len(history.Items))
+	}
+	e.t.Log("fresh activity report triggered exactly one automatic sleep, wake retained both QA runs")
+}
 func (e *live) install(agentURL string) {
 	var enrollment gen.Enrollment
 	e.request("POST", "/v1/clusters/"+e.f.Cluster.ID+"/enrollment", nil, "", 201, &enrollment)
@@ -256,7 +309,7 @@ func (e *live) install(agentURL string) {
 	if len(image) != 2 {
 		e.t.Fatal("pinned agent image required")
 	}
-	e.command("helm", "upgrade", "--install", "heimdall-agent", os.Getenv("HEIMDALL_E2E_CHART"), "--kube-context", e.context, "--namespace", "heimdall-system", "--set", "replicaCount=2", "--set", "platform.baseDomain=preview.test", "--set", "platform.urlScheme=http", "--set", "operations.stepTimeout=6m", "--set", "operations.resyncInterval=20s", "--set", "operations.maxBackoff=20s", "--set", "source.type=api", "--set", "source.syncInterval=2s", "--set-string", "source.controlPlane.url="+agentURL, "--set-string", "source.controlPlane.clusterID="+e.f.Cluster.ID, "--set", "source.controlPlane.allowLocalHTTP=true", "--set", "source.controlPlane.registryPlainHTTP=true", "--set", "sweeper.interval=5s", "--set", "sweeper.gracePeriod=20s", "--set-string", "image.repository="+image[0], "--set-string", "image.digest="+image[1], "--wait", "--timeout", "5m")
+	e.command("helm", "upgrade", "--install", "heimdall-agent", os.Getenv("HEIMDALL_E2E_CHART"), "--kube-context", e.context, "--namespace", "heimdall-system", "--set", "replicaCount=2", "--set", "platform.baseDomain=preview.test", "--set", "platform.urlScheme=http", "--set", "operations.stepTimeout=6m", "--set", "operations.resyncInterval=20s", "--set", "operations.maxBackoff=20s", "--set", "source.type=api", "--set", "source.syncInterval=2s", "--set-string", "source.controlPlane.url="+agentURL, "--set-string", "source.controlPlane.activityPrometheusURL="+agentURL, "--set-string", "source.controlPlane.clusterID="+e.f.Cluster.ID, "--set", "source.controlPlane.allowLocalHTTP=true", "--set", "source.controlPlane.registryPlainHTTP=true", "--set", "sweeper.interval=5s", "--set", "sweeper.gracePeriod=20s", "--set-string", "image.repository="+image[0], "--set-string", "image.digest="+image[1], "--wait", "--timeout", "5m")
 	var deployment appsv1.Deployment
 	e.must(e.k.Get(ctx, types.NamespacedName{Namespace: "heimdall-system", Name: "heimdall-agent"}, &deployment))
 	if deployment.Status.ReadyReplicas != 2 {

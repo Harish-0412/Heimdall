@@ -152,6 +152,12 @@ func Run(ctx context.Context, rc *rest.Config, o Options) error {
 		if err := mgr.Add(&Reporter{Control: control, Source: api, Reader: mgr.GetAPIReader(), Namespace: o.Namespace, Specs: specs, Engine: engine.New(cluster, stepTimeout, nil), Kubernetes: clientset, Log: o.Log.WithName("control-plane")}); err != nil {
 			return err
 		}
+		if p.ActivityPrometheusURL != "" {
+			reporter := &activityReporter{origin: p.ActivityPrometheusURL, cluster: p.ClusterID, control: control, records: api.Records, log: o.Log.WithName("activity")}
+			if err := mgr.Add(reporter); err != nil {
+				return err
+			}
+		}
 	} else {
 		src, err = newSource(cfg.Source, mgr.GetAPIReader(), o.Namespace)
 		if err != nil {
