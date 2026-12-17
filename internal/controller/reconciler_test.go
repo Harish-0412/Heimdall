@@ -241,6 +241,39 @@ func TestResetNonce(t *testing.T) {
 	}
 }
 
+func TestSleepWakeAfterReset(t *testing.T) {
+	h := newHarness(t, &script{})
+	h.create(h.environment("pr7"))
+	h.eventually("pr7", "Ready", wait, ready)
+	h.update("pr7", func(pe *v1alpha1.PreviewEnvironment) {
+		pe.Spec.Generation, pe.Spec.DeploymentGeneration, pe.Spec.ResetNonce = 2, 1, 1
+	})
+	h.eventually("pr7", "connected reset", wait, func(pe *v1alpha1.PreviewEnvironment) bool {
+		return ready(pe) && pe.Status.CompletedResetNonce == 1
+	})
+	h.update("pr7", func(pe *v1alpha1.PreviewEnvironment) {
+		pe.Spec.Generation, pe.Spec.DesiredState = 3, v1alpha1.DesiredSleeping
+	})
+	asleep := h.eventually("pr7", "Sleeping", wait, func(pe *v1alpha1.PreviewEnvironment) bool {
+		return pe.Status.Phase == v1alpha1.PhaseSleeping
+	})
+	if len(asleep.Status.URLs) != 0 || asleep.Status.DeployedGeneration != 3 || asleep.Status.CompletedResetNonce != 1 {
+		t.Fatalf("sleep lost history or kept routes: %+v", asleep.Status)
+	}
+	h.update("pr7", func(pe *v1alpha1.PreviewEnvironment) {
+		pe.Spec.Generation, pe.Spec.DesiredState, pe.Spec.Resume = 4, v1alpha1.DesiredRunning, true
+	})
+	awake := h.eventually("pr7", "awake", wait, ready)
+	if len(awake.Status.URLs) != 1 || awake.Status.CompletedResetNonce != 1 || awake.Status.LastReset != nil {
+		t.Fatalf("incorrect wake status: %+v", awake.Status)
+	}
+	for _, op := range []string{"apply", "reset", "sleep", "wake"} {
+		if n := h.script.count(op); n != 1 {
+			t.Fatalf("expected exactly one %s, got %d", op, n)
+		}
+	}
+}
+
 func TestDesiredStateDestroyedAndBack(t *testing.T) {
 	h := newHarness(t, &script{})
 	h.create(h.environment("pr7"))

@@ -68,6 +68,7 @@ type ResetHistory struct {
 // These fields are sourced from the deployment, never from an action body.
 type ResetSpec struct {
 	DeploymentGeneration int64
+	Resume               bool
 	Scenario             string
 	Commit               string
 	Config               struct{ Inline, SHA256 string }

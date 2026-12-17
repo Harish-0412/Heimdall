@@ -1,5 +1,6 @@
 /** The public /v1 contract. Tokens and transient log responses stay in memory. */
-export type ActionName = "retry" | "reset" | "extend" | "delete";
+export type ActionName =
+  "retry" | "reset" | "sleep" | "wake" | "extend" | "delete";
 
 export interface ScenarioInfo {
   name: string;
@@ -65,7 +66,8 @@ export interface RawSpec {
   owner?: string;
   urlSuffix?: string;
   expiresAt?: string;
-  desiredState?: "Running" | "Destroyed";
+  desiredState?: "Running" | "Sleeping" | "Destroyed";
+  resume?: boolean;
   resetNonce?: number;
   config?: {
     inline: string;
@@ -143,6 +145,7 @@ export interface EnvironmentStatus {
 export interface Environment {
   /** Kept in memory only for simulated actions. Never read on live connections. */
   demoRuns?: ResetRun[];
+  demoBeforeSleep?: EnvironmentStatus;
   id: string;
   tenantID: string;
   repositoryID: string;
@@ -151,7 +154,7 @@ export interface Environment {
   version: number;
   generation: number;
   resetNonce: number;
-  desiredState: "Running" | "Destroyed";
+  desiredState: "Running" | "Sleeping" | "Destroyed";
   phase: string;
   spec: RawSpec;
   status: EnvironmentStatus;
@@ -237,7 +240,7 @@ const arrayOf =
   (value) =>
     Array.isArray(value) && value.every(validate);
 const desiredState: Validator = (value) =>
-  value === "Running" || value === "Destroyed";
+  value === "Running" || value === "Sleeping" || value === "Destroyed";
 
 function isRawSpec(value: unknown): value is RawSpec {
   if (
@@ -257,7 +260,8 @@ function isRawSpec(value: unknown): value is RawSpec {
       (key) => optional(value, key, integer),
     ) ||
     !optional(value, "expiresAt", date) ||
-    !optional(value, "desiredState", desiredState)
+    !optional(value, "desiredState", desiredState) ||
+    !optional(value, "resume", boolean)
   )
     return false;
   if (
@@ -1230,6 +1234,30 @@ export function demoAction(
     next.status = {};
     delete next.spec.scenario;
     delete next.spec.deploymentGeneration;
+    delete next.spec.resume;
+    if (action === "sleep" || action === "wake") {
+      const sleep = action === "sleep";
+      next.spec.deploymentGeneration =
+        env.spec.deploymentGeneration ?? env.generation;
+      next.phase = sleep ? "Sleeping" : "Ready";
+      next.desiredState = sleep ? "Sleeping" : "Running";
+      if (sleep) next.demoBeforeSleep = structuredClone(env.status);
+      else next.spec.resume = true;
+      next.status = {
+        ...(sleep ? {} : env.demoBeforeSleep),
+        namespace: env.status.namespace,
+        phase: next.phase,
+        deployedGeneration: next.generation,
+        completedResetNonce: next.resetNonce,
+        operation: {
+          type: sleep ? "Sleep" : "Wake",
+          generation: next.generation,
+          result: "Succeeded",
+          startedAt: next.updatedAt,
+        },
+      };
+      if (!sleep) delete next.demoBeforeSleep;
+    }
     if (action === "reset") {
       next.resetNonce++;
       const { inputs } = demoPlan(env);

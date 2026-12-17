@@ -242,7 +242,7 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Heimdall Preview\n\n%s · generation %d · commit `%s`\n\n", state, e.Generation, e.Commit)
-	if spec := e.ResetSpec(); e.ResetNonce > 0 && spec.DeploymentGeneration < e.Generation && e.DesiredState == "Running" && e.BuildState == "ready" {
+	if spec := e.ResetSpec(); e.ResetNonce > 0 && !spec.Resume && spec.DeploymentGeneration < e.Generation && e.DesiredState == "Running" && e.BuildState == "ready" {
 		fmt.Fprintf(&b, "Reset #%d · baseline generation %d", e.ResetNonce, spec.DeploymentGeneration)
 		if config.ValidScenarioName(spec.Scenario) {
 			fmt.Fprintf(&b, " · QA scenario `%s`", spec.Scenario)
@@ -286,7 +286,10 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 			fmt.Fprintf(&b, "- Diagnosis: `%s`. See the environment timeline for its redacted details.\n", d.Code)
 		}
 	}
-	fmt.Fprintf(&b, "\nExpires: %s\n\nCommands for maintainers: `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, `/heimdall delete`.\n", e.ExpiresAt.UTC().Format(time.RFC3339))
+	if e.DesiredState == "Sleeping" {
+		b.WriteString("Managed data stays online and continues to incur costs. Use `/heimdall wake` to resume the app before expiry.\n")
+	}
+	fmt.Fprintf(&b, "\nExpires: %s\n\nCommands for maintainers: `/heimdall sleep`, `/heimdall wake`, `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, `/heimdall delete`.\n", e.ExpiresAt.UTC().Format(time.RFC3339))
 	u := githubapp.CheckUpdate{Name: "Heimdall Preview", HeadSHA: e.Commit, ExternalID: checkExternal(e), DetailsURL: detailsURL, Status: "in_progress"}
 	u.Output.Title = "Heimdall Preview: " + state
 	u.Output.Summary = b.String()
@@ -297,7 +300,7 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	case e.Phase == "Failed" || e.BuildState == "refused":
 		u.Status = "completed"
 		u.Conclusion = "failure"
-	case e.Phase == "Destroyed":
+	case e.Phase == "Destroyed" || e.Phase == "Sleeping":
 		u.Status = "completed"
 		u.Conclusion = "neutral"
 	}

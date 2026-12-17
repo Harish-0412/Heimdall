@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -418,21 +419,17 @@ func (e *live) replayScenario(id string, prior gen.ResetRun) {
 	e.t.Log("replaying the reviewed checkout produced exactly one linked result, original receipt unchanged")
 }
 
-// Hold a port forward to the second preview while extending its expiry and
-// resetting its peer. Neither operation may change the existing order.
-func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
-	ctx := context.Background()
-	var pe v1alpha1.PreviewEnvironment
-	e.must(e.k.Get(ctx, types.NamespacedName{Namespace: "heimdall-system", Name: env.Name}, &pe))
+func (e *live) forwardPreview(ctx context.Context, namespace string) (string, func()) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	e.must(err)
 	port := listener.Addr().(*net.TCPAddr).Port
 	e.must(listener.Close())
 	forwardCtx, cancel := context.WithCancel(ctx)
-	forward := exec.CommandContext(forwardCtx, "kubectl", "--context", e.context, "-n", pe.Status.Namespace, "port-forward", "service/api", fmt.Sprintf("%d:8080", port), "--address=127.0.0.1")
+	forward := exec.CommandContext(forwardCtx, "kubectl", "--context", e.context, "-n", namespace, "port-forward", "service/api", fmt.Sprintf("%d:8080", port), "--address=127.0.0.1")
 	forward.Stdout, forward.Stderr = io.Discard, io.Discard
 	e.must(forward.Start())
-	defer func() { cancel(); _ = forward.Wait() }()
+	stop := sync.OnceFunc(func() { cancel(); _ = forward.Wait() })
+	e.t.Cleanup(stop)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	e.eventually("preview application port forward", 30*time.Second, func() bool {
@@ -443,6 +440,16 @@ func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
 		defer response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	})
+	return base, stop
+}
+
+// Keep an order across extension, a peer reset, and a full sleep/wake cycle.
+func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
+	ctx := e.t.Context()
+	var pe v1alpha1.PreviewEnvironment
+	e.must(e.k.Get(ctx, types.NamespacedName{Namespace: "heimdall-system", Name: env.Name}, &pe))
+	base, stop := e.forwardPreview(ctx, pe.Status.Namespace)
+	httpClient := &http.Client{Timeout: 5 * time.Second}
 	var products []struct {
 		SKU string `json:"sku"`
 	}
@@ -488,6 +495,73 @@ func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
 		e.t.Fatal("scenario replay modified the second preview, its order or its notification timestamp")
 	}
 	e.t.Log("expiry extension and replay in another preview preserved the existing order and worker result")
+	stop()
+	e.verifyPower(peer, pe.Status.Namespace)
+	base, stop = e.forwardPreview(ctx, pe.Status.Namespace)
+	defer stop()
+	if read() != before {
+		e.t.Fatal("sleep and wake lost the existing order or replayed its notification")
+	}
+	e.t.Log("sleep removed application pods and routes, wake restored the order with the original notification timestamp")
+}
+
+func (e *live) verifyPower(env gen.Environment, namespace string) {
+	ctx := e.t.Context()
+	identities := func(asleep bool) map[string]types.UID {
+		var pods corev1.PodList
+		e.must(e.k.List(ctx, &pods, client.InNamespace(namespace)))
+		retained := map[string]types.UID{}
+		for _, pod := range pods.Items {
+			if pod.Status.Phase != corev1.PodRunning {
+				continue
+			}
+			switch pod.Labels["app.kubernetes.io/component"] {
+			case "service", "worker":
+				if asleep {
+					e.t.Fatalf("application pod is still running: %s", pod.Name)
+				}
+			default:
+				retained[pod.Name] = pod.UID
+			}
+		}
+		return retained
+	}
+	before := identities(false)
+	sleep := e.action(env, "sleep")
+	asleep := e.wait(env.Id, "Sleeping", sleep.Generation, 4*time.Minute)
+	var st v1alpha1.PreviewEnvironmentStatus
+	e.must(json.Unmarshal(asleep.Status, &st))
+	if len(st.URLs) != 0 || asleep.DesiredState != "Sleeping" || len(before) < 3 || !reflect.DeepEqual(before, identities(true)) {
+		e.t.Fatalf("unexpected sleeping preview: %s, retained pods: %v", asleep.Status, before)
+	}
+	var deployments appsv1.DeploymentList
+	e.must(e.k.List(ctx, &deployments, client.InNamespace(namespace)))
+	var paused int
+	for _, d := range deployments.Items {
+		switch d.Labels["app.kubernetes.io/component"] {
+		case "service", "worker":
+			if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 {
+				e.t.Fatalf("%s has not scaled to zero", d.Name)
+			}
+			paused++
+		}
+	}
+	if paused != 3 {
+		e.t.Fatalf("expected all 3 ShopFlow workloads paused, got %d", paused)
+	}
+	routes, err := exec.CommandContext(ctx, "kubectl", "--context", e.context, "-n", namespace, "get", "httproutes.gateway.networking.k8s.io", "-o", "name").Output()
+	e.must(err)
+	if len(bytes.TrimSpace(routes)) > 0 {
+		e.t.Fatalf("sleeping routes: %s", routes)
+	}
+	wake := e.action(asleep, "wake")
+	awake := e.ready(env.Id, wake.Generation, 5*time.Minute)
+	st = v1alpha1.PreviewEnvironmentStatus{}
+	e.must(json.Unmarshal(awake.Status, &st))
+	if len(st.URLs) == 0 || awake.Generation != env.Generation+2 || !awake.ExpiresAt.Equal(env.ExpiresAt) ||
+		awake.ResetNonce != env.ResetNonce || !reflect.DeepEqual(before, identities(false)) {
+		e.t.Fatalf("wake changed the deployment or data pods: %s", awake.Status)
+	}
 }
 
 func (e *live) previewRequest(c *http.Client, base, method, path string, input any, status int, out any) {

@@ -5,11 +5,12 @@ import (
 )
 
 // DesiredState is what the environment should be doing.
-// +kubebuilder:validation:Enum=Running;Destroyed
+// +kubebuilder:validation:Enum=Running;Sleeping;Destroyed
 type DesiredState string
 
 const (
 	DesiredRunning   DesiredState = "Running"
+	DesiredSleeping  DesiredState = "Sleeping"
 	DesiredDestroyed DesiredState = "Destroyed"
 	// Sleeping arrives with P8 (manual sleep/wake). Until then the API rejects
 	// it: a state the agent cannot honour must not be accepted.
@@ -25,7 +26,10 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.resetNonce >= oldSelf.resetNonce",message="spec.resetNonce must not decrease"
 // +kubebuilder:validation:XValidation:rule="!has(self.scenario) || self.resetNonce > 0",message="scenario requires a positive reset nonce"
 // +kubebuilder:validation:XValidation:rule="!has(self.deploymentGeneration) || self.deploymentGeneration <= self.generation",message="deploymentGeneration cannot exceed generation"
-// +kubebuilder:validation:XValidation:rule="!has(self.deploymentGeneration) || self.deploymentGeneration == self.generation || self.resetNonce > 0",message="resetting an earlier deployment requires a positive nonce"
+// +kubebuilder:validation:XValidation:rule="!has(self.deploymentGeneration) || self.deploymentGeneration == self.generation || self.resetNonce > 0 || self.desiredState == 'Sleeping' || (has(self.resume) && self.resume)",message="an earlier deployment requires reset, sleep or wake"
+// +kubebuilder:validation:XValidation:rule="!(has(self.resume) && self.resume) || self.desiredState == 'Running'",message="only a running preview can resume"
+// +kubebuilder:validation:XValidation:rule="(self.desiredState != 'Sleeping' && !(has(self.resume) && self.resume)) || (has(self.deploymentGeneration) && self.deploymentGeneration < self.generation && !has(self.scenario))",message="sleep and wake require an earlier deployment and no scenario"
+// +kubebuilder:validation:XValidation:rule="self.generation > oldSelf.generation || self.desiredState == 'Destroyed' || ((self.desiredState == 'Sleeping') == (oldSelf.desiredState == 'Sleeping') && (has(self.resume) && self.resume) == (has(oldSelf.resume) && oldSelf.resume))",message="sleep and wake require a new generation"
 // +kubebuilder:validation:XValidation:rule="!has(self.scenario) || !has(self.deploymentGeneration) || self.deploymentGeneration < self.generation",message="a deployment cannot carry a scenario without an in-place reset"
 // +kubebuilder:validation:XValidation:rule="self.resetNonce > oldSelf.resetNonce || (self.generation > oldSelf.generation && !has(self.scenario)) || (has(self.scenario) ? (has(oldSelf.scenario) && self.scenario == oldSelf.scenario) : !has(oldSelf.scenario))",message="selecting a different scenario requires a higher reset nonce"
 // +kubebuilder:validation:XValidation:rule="self.generation > oldSelf.generation || (has(self.deploymentGeneration) ? (has(oldSelf.deploymentGeneration) && self.deploymentGeneration == oldSelf.deploymentGeneration) : !has(oldSelf.deploymentGeneration))",message="changing deploymentGeneration requires a higher generation"
@@ -77,15 +81,19 @@ type PreviewEnvironmentSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="urlSuffix is immutable"
 	URLSuffix string `json:"urlSuffix"`
 
-	// ExpiresAt is when the environment expires. Recorded as metadata; TTL
-	// enforcement arrives in P8.
+	// ExpiresAt is enforced by the control plane for connected previews.
 	ExpiresAt metav1.Time `json:"expiresAt"`
 
-	// DesiredState is Running (default) or Destroyed. Destroyed removes every
-	// resource but keeps this object; deleting the object also destroys.
+	// Sleeping stops application workloads and keeps dependencies and volumes.
+	// Destroyed removes every resource but keeps this object.
 	// +kubebuilder:default=Running
 	// +optional
 	DesiredState DesiredState `json:"desiredState,omitempty"`
+
+	// Resume restores an existing sleeping deployment without reapplying data
+	// jobs. This distinguishes wake from a reset after a controller restart.
+	// +optional
+	Resume bool `json:"resume,omitempty"`
 
 	// ResetNonce requests a reset of the environment's data to its baseline
 	// whenever it increases. It never decreases.
@@ -95,7 +103,7 @@ type PreviewEnvironmentSpec struct {
 	ResetNonce int64 `json:"resetNonce,omitempty"`
 
 	// DeploymentGeneration identifies the deployed baseline for a control-plane
-	// request. A lower value means reset this deployment in place. An equal
+	// request. A lower value selects an in-place reset, sleep or wake. An equal
 	// value carries a previous nonce across a redeploy without replaying it.
 	// Omit for direct cluster use where resetNonce alone requests a reset.
 	// +kubebuilder:validation:Minimum=1
@@ -189,7 +197,7 @@ type DataApproval struct {
 
 // Phase summarises the environment for humans and dashboards. Conditions are
 // the detailed, machine-readable state.
-// +kubebuilder:validation:Enum=Pending;Queued;Provisioning;Ready;Degraded;Resetting;Failed;Destroying;Destroyed
+// +kubebuilder:validation:Enum=Pending;Queued;Provisioning;Ready;Degraded;Resetting;Suspending;Sleeping;Waking;Failed;Destroying;Destroyed
 type Phase string
 
 const (
@@ -199,6 +207,9 @@ const (
 	PhaseReady        Phase = "Ready"
 	PhaseDegraded     Phase = "Degraded"
 	PhaseResetting    Phase = "Resetting"
+	PhaseSuspending   Phase = "Suspending"
+	PhaseSleeping     Phase = "Sleeping"
+	PhaseWaking       Phase = "Waking"
 	PhaseFailed       Phase = "Failed"
 	PhaseDestroying   Phase = "Destroying"
 	PhaseDestroyed    Phase = "Destroyed"
@@ -216,12 +227,14 @@ const (
 )
 
 // OperationType is the kind of engine operation.
-// +kubebuilder:validation:Enum=Apply;Reset;Destroy
+// +kubebuilder:validation:Enum=Apply;Reset;Sleep;Wake;Destroy
 type OperationType string
 
 const (
 	OperationApply   OperationType = "Apply"
 	OperationReset   OperationType = "Reset"
+	OperationSleep   OperationType = "Sleep"
+	OperationWake    OperationType = "Wake"
 	OperationDestroy OperationType = "Destroy"
 )
 

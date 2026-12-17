@@ -64,7 +64,11 @@ func actionSpec(e domain.Environment, action domain.Action, baseline int64) json
 	if action.Kind != "extend" {
 		delete(spec, "scenario")
 		delete(spec, "deploymentGeneration")
-		if e.ResetNonce > 0 {
+		delete(spec, "resume")
+		if action.Kind == "wake" {
+			spec["resume"] = true
+		}
+		if e.ResetNonce > 0 || action.Kind == "sleep" || action.Kind == "wake" {
 			spec["deploymentGeneration"] = baseline
 		}
 		if action.Kind == "reset" && action.Scenario != "" {
@@ -85,7 +89,7 @@ func capacity(ctx context.Context, tx pgx.Tx, p domain.Principal) error {
 	if err != nil {
 		return translate(err)
 	}
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM heimdall.environments WHERE desired_state='Running' AND phase<>'Destroyed'`).Scan(&count); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM heimdall.environments WHERE desired_state IN ('Running','Sleeping') AND phase<>'Destroyed'`).Scan(&count); err != nil {
 		return err
 	}
 	if count >= maximum {
@@ -219,11 +223,29 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	// A first PR waiting for CI has no runtime spec. Never manufacture an
 	// incomplete CR for it, or wait for an agent that has nothing to delete.
 	unbuilt := e.BuildState == "pending" && string(e.Spec) == "{}"
+	physical := e.ResetSpec()
 	var reset *domain.ResetRequest
 	if (action.Scenario != "" || action.ReplayOf != 0) && action.Kind != "reset" {
 		return e, domain.ErrInvalidScenario
 	}
 	switch action.Kind {
+	case "sleep", "wake":
+		if e.BuildState != "ready" || !e.ExpiresAt.After(time.Now().UTC()) {
+			return e, domain.ErrInvalidTransition
+		}
+		if action.Kind == "sleep" {
+			if e.DesiredState != "Running" || e.Phase != "Ready" {
+				return e, domain.ErrInvalidTransition
+			}
+			e.DesiredState, e.Phase = "Sleeping", "Suspending"
+		} else {
+			if e.DesiredState != "Sleeping" || (e.Phase != "Sleeping" && e.Phase != "Failed") {
+				return e, domain.ErrInvalidTransition
+			}
+			e.DesiredState, e.Phase = "Running", "Waking"
+		}
+		e.Generation++
+		e.Status = raw(map[string]any{})
 	case "retry":
 		if e.DesiredState != "Running" || e.Phase == "Destroyed" || e.Phase == "Destroying" || e.BuildState != "ready" {
 			return e, domain.ErrInvalidTransition
@@ -263,7 +285,7 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 		e.BuildState = "ready"
 		e.Status = raw(map[string]any{})
 	case "extend":
-		if e.DesiredState != "Running" || action.ExpiresAt == nil || !action.ExpiresAt.After(e.ExpiresAt) {
+		if e.DesiredState == "Destroyed" || action.ExpiresAt == nil || !action.ExpiresAt.After(e.ExpiresAt) {
 			return e, domain.ErrInvalidTransition
 		}
 		policy, err := getPolicy(ctx, tx, p)
@@ -280,6 +302,8 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	baseline := e.Generation
 	if reset != nil {
 		baseline = reset.Inputs.DeploymentGeneration
+	} else if action.Kind == "sleep" || action.Kind == "wake" {
+		baseline = physical.DeploymentGeneration
 	}
 	// A pending replacement build retains the prior deployed generation.
 	// Rewriting a prior projection on extend would approve a build early.
@@ -460,10 +484,17 @@ func (s *Store) ReportStatus(ctx context.Context, p domain.Principal, id string,
 	if e.DesiredState == "Destroyed" && u.Phase != "Destroying" && u.Phase != "Destroyed" && u.Phase != "Failed" {
 		return e, domain.ErrInvalidTransition
 	}
-	if e.DesiredState == "Running" && (u.Phase == "Destroying" || u.Phase == "Destroyed") {
+	if e.DesiredState != "Destroyed" && (u.Phase == "Destroying" || u.Phase == "Destroyed") {
 		return e, domain.ErrInvalidTransition
 	}
-	if u.Phase == "Ready" && e.ResetNonce > 0 && e.ResetSpec().DeploymentGeneration < e.Generation {
+	if e.DesiredState == "Sleeping" && u.Phase != "Suspending" && u.Phase != "Sleeping" && u.Phase != "Failed" {
+		return e, domain.ErrInvalidTransition
+	}
+	spec := e.ResetSpec()
+	if (u.Phase == "Sleeping" || u.Phase == "Suspending") && e.DesiredState != "Sleeping" || u.Phase == "Waking" && !spec.Resume {
+		return e, domain.ErrInvalidTransition
+	}
+	if u.Phase == "Ready" && e.ResetNonce > 0 && !spec.Resume && spec.DeploymentGeneration < e.Generation {
 		if err = validateResetReceipt(ctx, tx, e, u.Status); err != nil {
 			return e, err
 		}

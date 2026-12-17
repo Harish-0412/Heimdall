@@ -379,6 +379,11 @@ func TestCommandsUseCurrentCommentAndPermission(t *testing.T) {
 	}{
 		{"scenario maintainer", "/heimdall scenario catalog-cache", "write", true},
 		{"scenario denied", "/heimdall scenario catalog-cache", "read", false},
+		{"sleep", "/heimdall sleep", "write", true},
+		{"wake", "/heimdall wake", "maintain", true},
+		{"sleep denied", "/heimdall sleep", "read", false},
+		{"wake denied", "/heimdall wake", "triage", false},
+		{"sleep arguments", "/heimdall sleep 1h", "admin", false},
 		{"scenario missing", "/heimdall scenario", "write", false},
 		{"scenario command", "/heimdall scenario catalog-cache extra", "admin", false},
 		{"scenario invalid", "/heimdall scenario OTHER", "admin", false},
@@ -406,8 +411,8 @@ func TestCommandsUseCurrentCommentAndPermission(t *testing.T) {
 		})
 	}
 }
-func TestResetCommandsRefuseAnOlderRevision(t *testing.T) {
-	for _, body := range []string{"/heimdall reset", "/heimdall scenario catalog-cache"} {
+func TestRuntimeCommandsRefuseAnOlderRevision(t *testing.T) {
+	for _, body := range []string{"/heimdall reset", "/heimdall scenario catalog-cache", "/heimdall sleep", "/heimdall wake"} {
 		t.Run(body, func(t *testing.T) {
 			s, m, g := setup(t)
 			if _, err := s.observe(t.Context(), principal("tenant", "test"), m.repo, 101, "", ""); err != nil {

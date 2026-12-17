@@ -24,6 +24,7 @@ import {
   LoaderCircle,
   LogOut,
   Menu,
+  Moon,
   Network,
   Play,
   Plus,
@@ -113,6 +114,7 @@ function relativeTime(date: string) {
         : `${Math.floor(minutes / 1440)}d ago`;
 }
 function phaseClass(phase: string) {
+  if (phase === "Sleeping") return "sleeping";
   return phase === "Ready"
     ? "ready"
     : ["Failed", "Degraded"].includes(phase)
@@ -337,9 +339,14 @@ function Inspector({
   const savedFocus = useRef(document.activeElement as HTMLElement | null);
   const meta = environmentMeta(env);
   const diagnosis = env.status.diagnoses?.[0];
-  const primaryURL = safeURL(
-    env.status.urls?.find((u) => u.primary)?.url || env.status.urls?.[0]?.url,
-  );
+  const dormant = env.desiredState === "Sleeping";
+  const primaryURL =
+    dormant || env.phase === "Waking"
+      ? null
+      : safeURL(
+          env.status.urls?.find((u) => u.primary)?.url ||
+            env.status.urls?.[0]?.url,
+        );
   const currentReady =
     env.phase === "Ready" && env.status.deployedGeneration === env.generation;
   const currentObservation =
@@ -650,8 +657,23 @@ function Inspector({
                 </>
               ) : (
                 <p className="fd-small">
-                  An address appears when reported by the agent.
+                  {dormant
+                    ? "Routes are paused during sleep. Managed data stays online and continues to incur costs."
+                    : env.phase === "Waking"
+                      ? "Restoring services and workers. Routes reopen after readiness checks pass."
+                      : "An address appears when reported by the agent."}
                 </p>
+              )}
+              {((currentReady && env.desiredState === "Running") ||
+                (dormant && ["Sleeping", "Failed"].includes(env.phase))) && (
+                <button
+                  className="fd-secondary fd-power"
+                  disabled={Date.parse(env.expiresAt) <= Date.now()}
+                  onClick={() => onAction(dormant ? "wake" : "sleep")}
+                >
+                  {dormant ? <Play size={14} /> : <Moon size={14} />}
+                  {dormant ? "Wake preview" : "Sleep preview"}
+                </button>
               )}
             </div>
             <dl className="fd-facts">
@@ -794,7 +816,7 @@ function Inspector({
       <div className="fd-inspector-actions">
         <button
           className="fd-secondary"
-          disabled={env.desiredState === "Destroyed"}
+          disabled={env.desiredState !== "Running" || env.phase === "Waking"}
           onClick={() => onAction("retry")}
         >
           <RefreshCw size={14} />
@@ -804,7 +826,7 @@ function Inspector({
           className="fd-secondary"
           disabled={
             !["Ready", "Failed", "Degraded"].includes(env.phase) ||
-            env.desiredState === "Destroyed"
+            env.desiredState !== "Running"
           }
           onClick={() => onAction("reset")}
         >
@@ -899,9 +921,14 @@ export default function Dashboard() {
   );
   const deploying = active.filter(
     (e) =>
-      !["Ready", "Failed", "Degraded", "Destroyed", "Destroying"].includes(
-        e.phase,
-      ),
+      ![
+        "Ready",
+        "Sleeping",
+        "Failed",
+        "Degraded",
+        "Destroyed",
+        "Destroying",
+      ].includes(e.phase),
   ).length;
   const shown = environments.filter((env) => {
     const meta = environmentMeta(env);
@@ -917,6 +944,7 @@ export default function Dashboard() {
           : filter === "Deploying"
             ? ![
                 "Ready",
+                "Sleeping",
                 "Failed",
                 "Degraded",
                 "Destroyed",
@@ -1480,6 +1508,7 @@ export default function Dashboard() {
                       {[
                         "All previews",
                         "Ready",
+                        "Sleeping",
                         "Deploying",
                         "Needs attention",
                         "Destroyed",
@@ -1809,15 +1838,19 @@ export default function Dashboard() {
       {action && actionEnvironment && (
         <Dialog
           title={
-            action === "delete"
-              ? "Delete this environment?"
-              : action === "reset"
-                ? selection
-                  ? "Reset and run scenario?"
-                  : "Reset the preview data?"
-                : action === "extend"
-                  ? "Give this preview more time."
-                  : "Retry this deployment?"
+            action === "sleep"
+              ? "Sleep this preview?"
+              : action === "wake"
+                ? "Wake this preview?"
+                : action === "delete"
+                  ? "Delete this environment?"
+                  : action === "reset"
+                    ? selection
+                      ? "Reset and run scenario?"
+                      : "Reset the preview data?"
+                    : action === "extend"
+                      ? "Give this preview more time."
+                      : "Retry this deployment?"
           }
           onClose={() => {
             if (!acting) setAction(null);
@@ -1834,13 +1867,17 @@ export default function Dashboard() {
             {actionEnvironment.version}
           </p>
           <p className="fd-action-explainer">
-            {action === "delete"
-              ? "Workloads, live preview data and the namespace will be removed. Deployment and audit history are retained."
-              : action === "reset"
-                ? "Preview data changes will be lost for everyone. Services and workers pause. Managed databases return to baseline and managed caches and queues are cleared. Browser storage and external services are unchanged."
-                : action === "extend"
-                  ? "Change the expiry without restarting your preview. The server checks the tenant’s TTL limits."
-                  : "Retry the committed deployment as a new generation. A broken migration still requires a code fix."}
+            {action === "sleep"
+              ? "Close routes and stop services and workers for everyone. Check for active requests or queued work first. Managed data stays online, continues to incur costs and expires on the original schedule. A maintainer must wake the preview."
+              : action === "wake"
+                ? "Restore the previous application replicas and routes using the existing data. This resumes compute charges and keeps the same expiry. Migrations and seed jobs will not run."
+                : action === "delete"
+                  ? "Workloads, live preview data and the namespace will be removed. Deployment and audit history are retained."
+                  : action === "reset"
+                    ? "Preview data changes will be lost for everyone. Services and workers pause. Managed databases return to baseline and managed caches and queues are cleared. Browser storage and external services are unchanged."
+                    : action === "extend"
+                      ? "Change the expiry without restarting your preview. The server checks the tenant’s TTL limits."
+                      : "Retry the committed deployment as a new generation. A broken migration still requires a code fix."}
           </p>
           {action === "reset" && (
             <div className="qa-impact">

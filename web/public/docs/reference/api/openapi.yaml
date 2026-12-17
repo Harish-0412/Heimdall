@@ -295,7 +295,7 @@ components:
         version: {type: integer, format: int64}
         generation: {type: integer, format: int64}
         resetNonce: {type: integer, format: int64}
-        desiredState: {type: string, enum: [Running, Destroyed]}
+        desiredState: {type: string, enum: [Running, Sleeping, Destroyed]}
         phase: {type: string}
         spec: {$ref: '#/components/schemas/JSON'}
         status: {$ref: '#/components/schemas/JSON'}
@@ -313,7 +313,7 @@ components:
       additionalProperties: false
       required: [action, version]
       properties:
-        action: {type: string, enum: [retry, reset, delete, extend]}
+        action: {type: string, enum: [retry, reset, delete, extend, sleep, wake]}
         replayOf: {type: integer, format: int64, minimum: 1, description: Previous generation of the same environment whose scenario fingerprint must match}
         scenario: {type: string, maxLength: 40, pattern: '^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$', description: A declared scenario name for reset only}
         version: {type: integer, format: int64, minimum: 1}
@@ -488,7 +488,7 @@ components:
         generation: {type: integer, format: int64, minimum: 1}
         version: {type: integer, format: int64, minimum: 1}
         eventID: {type: string, minLength: 1, maxLength: 128}
-        phase: {type: string, enum: [Pending, Queued, Provisioning, Ready, Degraded, Resetting, Failed, Destroying, Destroyed]}
+        phase: {type: string, enum: [Pending, Queued, Provisioning, Ready, Degraded, Resetting, Suspending, Sleeping, Waking, Failed, Destroying, Destroyed]}
         status: {$ref: '#/components/schemas/JSON'}
     LogInput:
       type: object

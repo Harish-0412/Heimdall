@@ -661,6 +661,7 @@ body:has(.flight-deck) {
   margin: 21px 0 18px;
 }
 .fd-filters {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -1135,6 +1136,17 @@ body:has(.flight-deck) {
   border: 1px solid #e6dced;
   padding: 14px;
   border-radius: 8px;
+}
+.fd-preview-url .fd-power {
+  margin-top: 12px;
+  width: 100%;
+}
+.flight-deck .fd-status.sleeping {
+  color: #53468a;
+}
+.fd-env-symbol.sleeping {
+  color: #53468a;
+  background: #efeaff;
 }
 .fd-preview-url .fd-kicker {
   font-size: 10px;

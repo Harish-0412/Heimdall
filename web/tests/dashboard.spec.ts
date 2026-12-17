@@ -372,6 +372,36 @@ test("environment inspector exposes the real pipeline, services, timeline and sa
   await expect(page).not.toHaveURL(/env=/);
 });
 
+test("manual sleep preserves data and hides routes until wake", async ({
+  page,
+}) => {
+  await page.goto("/dashboard");
+  await page.getByRole("button", { name: "Inspect shopflow #184" }).click();
+  const details = inspector(page);
+  await details.getByRole("button", { name: "Sleep preview" }).click();
+  const confirmation = page.getByRole("dialog", {
+    name: "Sleep this preview?",
+  });
+  await expect(confirmation).toContainText("Managed data stays online");
+  await confirmation.getByRole("button", { name: "Simulate sleep" }).click();
+  await expect(details.getByText("Sleeping", { exact: true })).toBeVisible();
+  await expect(
+    details.getByRole("button", { name: "Reset", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    details.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeDisabled();
+  await expect(details.locator(".fd-preview-url code")).toHaveCount(0);
+  await noOverflow(page);
+  await details.getByRole("button", { name: "Wake preview" }).click();
+  await page.getByRole("button", { name: "Simulate wake" }).click();
+  await expect(
+    details.getByRole("button", { name: "Sleep preview" }),
+  ).toBeEnabled();
+  await expect(details.locator(".fd-preview-url code")).toBeVisible();
+  await noOverflow(page);
+});
+
 test("failed diagnosis provides evidence and reset requires a focused confirmation", async ({
   page,
 }) => {

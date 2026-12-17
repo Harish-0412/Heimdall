@@ -136,10 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		st.Operation.RetryAfter = r.retryAfter(st.Operation.Attempts, now)
 		st.LastError = &v1alpha1.ErrorStatus{Code: CodeInterrupted, Message: "the agent stopped during the operation; resuming",
 			Generation: st.Operation.Generation, Retryable: true, At: metav1.NewTime(now)}
-		st.Phase = v1alpha1.PhaseQueued
-		if st.Operation.Type == v1alpha1.OperationReset {
-			st.Phase, st.URLs = v1alpha1.PhaseResetting, nil
-		}
+		queuePhase(st, st.Operation.Type)
 	}
 
 	if op != nil {
@@ -195,7 +192,11 @@ func current(pe *v1alpha1.PreviewEnvironment, key opKey) bool {
 	case v1alpha1.OperationDestroy:
 		return destroy
 	case v1alpha1.OperationApply:
-		return !destroy && key.Generation == pe.Spec.Generation
+		return !destroy && key.Generation == pe.Spec.Generation && pe.Spec.DesiredState != v1alpha1.DesiredSleeping && !pe.Spec.Resume
+	case v1alpha1.OperationSleep:
+		return !destroy && pe.Spec.DesiredState == v1alpha1.DesiredSleeping && key.Generation == pe.Spec.Generation
+	case v1alpha1.OperationWake:
+		return !destroy && pe.Spec.Resume && key.Generation == pe.Spec.Generation
 	default:
 		return !destroy && key.Generation == pe.Spec.Generation && key.Nonce == pe.Spec.ResetNonce
 	}
@@ -212,6 +213,17 @@ func (r *Reconciler) desired(pe *v1alpha1.PreviewEnvironment) (opKey, bool) {
 			return opKey{}, false
 		}
 		return opKey{Type: v1alpha1.OperationDestroy, Generation: gen}, true
+	}
+	// Power operations retain the last reset nonce for history. Never replay
+	// that reset when resuming after a restart or loss of CR status.
+	if pe.Spec.DesiredState == v1alpha1.DesiredSleeping || pe.Spec.Resume {
+		kind, target := v1alpha1.OperationSleep, v1alpha1.PhaseSleeping
+		if pe.Spec.Resume {
+			kind, target = v1alpha1.OperationWake, v1alpha1.PhaseReady
+		}
+		done := st.DeployedGeneration == gen && st.Phase == target && st.Operation != nil &&
+			st.Operation.Type == kind && st.Operation.Generation == gen && st.Operation.Result == v1alpha1.ResultSucceeded
+		return opKey{Type: kind, Generation: gen}, !done
 	}
 	// A connected reset has its own reporting generation but must operate on
 	// the deployed baseline, even after a controller restart or status loss.
@@ -285,14 +297,27 @@ func trackAttempt(st *v1alpha1.PreviewEnvironmentStatus, key opKey, started time
 	st.Steps, st.LastError, st.Diagnoses = nil, nil, nil
 }
 
+// Hide old links immediately, including while waiting for a journal lease.
+func queuePhase(st *v1alpha1.PreviewEnvironmentStatus, kind v1alpha1.OperationType) {
+	switch kind {
+	case v1alpha1.OperationReset:
+		st.Phase, st.URLs = v1alpha1.PhaseResetting, nil
+	case v1alpha1.OperationSleep:
+		st.Phase, st.URLs = v1alpha1.PhaseSuspending, nil
+	case v1alpha1.OperationWake:
+		st.Phase, st.URLs = v1alpha1.PhaseWaking, nil
+	case v1alpha1.OperationDestroy:
+		st.Phase, st.URLs = v1alpha1.PhaseDestroying, nil
+	default:
+		st.Phase = v1alpha1.PhaseQueued
+	}
+}
+
 // start launches an operation and records it as queued.
 func (r *Reconciler) start(ctx context.Context, pe *v1alpha1.PreviewEnvironment, name types.NamespacedName, key opKey, spec engine.Spec, now time.Time) {
 	st := &pe.Status
 	trackAttempt(st, key, now)
-	st.Phase = v1alpha1.PhaseQueued
-	if key.Type == v1alpha1.OperationReset {
-		st.Phase, st.URLs = v1alpha1.PhaseResetting, nil
-	}
+	queuePhase(st, key.Type)
 	if key.Type == v1alpha1.OperationApply {
 		setStageConditions(st, pe.Generation, nil, false)
 	}
@@ -324,11 +349,14 @@ func (r *Reconciler) operate(key opKey, spec engine.Spec, namespace string) func
 				return nil, &Failure{Code: CodeAccess, Message: "cannot grant the agent access to " + ns, Retryable: true, cause: err}
 			}
 			return op.Apply(ctx, spec)
-		case v1alpha1.OperationReset:
+		case v1alpha1.OperationReset, v1alpha1.OperationSleep, v1alpha1.OperationWake:
 			if err := access(ctx, namespace); err != nil {
 				return nil, &Failure{Code: CodeAccess, Message: "cannot grant the agent access to " + namespace, Retryable: true, cause: err}
 			}
-			return op.Reset(ctx, spec, key.Nonce)
+			if key.Type == v1alpha1.OperationReset {
+				return op.Reset(ctx, spec, key.Nonce)
+			}
+			return op.SetSleeping(ctx, spec, key.Generation, key.Type == v1alpha1.OperationSleep)
 		default:
 			// Access may be impossible once the namespace is gone or
 			// terminating; Destroy then only waits for it to disappear.
@@ -344,16 +372,13 @@ func (r *Reconciler) progress(pe *v1alpha1.PreviewEnvironment, op *operation) {
 	st := &pe.Status
 	trackAttempt(st, op.key, op.started)
 	st.Steps = stepStatuses(s.steps)
-	st.Operation.Result, st.Phase = v1alpha1.ResultQueued, v1alpha1.PhaseQueued
-	if op.key.Type == v1alpha1.OperationReset {
-		st.Phase, st.URLs = v1alpha1.PhaseResetting, nil
-	}
+	st.Operation.Result = v1alpha1.ResultQueued
+	queuePhase(st, op.key.Type)
 	if s.running {
 		st.Operation.Result = v1alpha1.ResultRunning
-		st.Phase = map[v1alpha1.OperationType]v1alpha1.Phase{
-			v1alpha1.OperationApply: v1alpha1.PhaseProvisioning, v1alpha1.OperationReset: v1alpha1.PhaseResetting,
-			v1alpha1.OperationDestroy: v1alpha1.PhaseDestroying,
-		}[op.key.Type]
+		if op.key.Type == v1alpha1.OperationApply {
+			st.Phase = v1alpha1.PhaseProvisioning
+		}
 	}
 	if op.key.Type == v1alpha1.OperationApply {
 		setStageConditions(st, pe.Generation, st.Steps, false)
@@ -371,7 +396,7 @@ func (r *Reconciler) consume(ctx context.Context, pe *v1alpha1.PreviewEnvironmen
 	st := &pe.Status
 	stale := !current(pe, op.key)
 	trackAttempt(st, op.key, op.started)
-	if !stale && op.key.Type == v1alpha1.OperationReset {
+	if !stale && op.key.Type != v1alpha1.OperationApply {
 		// Start and progress patches can both be lost. Only a successful
 		// result below can republish URLs for the requested nonce.
 		st.URLs = nil
@@ -424,6 +449,18 @@ func (r *Reconciler) consume(ctx context.Context, pe *v1alpha1.PreviewEnvironmen
 					}
 				}
 			}
+		case v1alpha1.OperationSleep, v1alpha1.OperationWake:
+			st.DeployedGeneration, st.CompletedResetNonce = op.key.Generation, pe.Spec.ResetNonce
+			st.Phase, st.URLs = v1alpha1.PhaseSleeping, nil
+			if result != nil {
+				st.Namespace = result.Namespace
+			}
+			if op.key.Type == v1alpha1.OperationWake {
+				st.Phase = v1alpha1.PhaseReady
+				if result != nil {
+					st.URLs = urls(result.URLs)
+				}
+			}
 		case v1alpha1.OperationDestroy:
 			st.LastReset = nil
 			// Nothing is deployed any more; returning to Running re-applies.
@@ -438,10 +475,7 @@ func (r *Reconciler) consume(ctx context.Context, pe *v1alpha1.PreviewEnvironmen
 		st.Operation.Result, st.Operation.RetryAfter = v1alpha1.ResultInterrupted, r.retryAfter(1, now)
 		st.LastError = &v1alpha1.ErrorStatus{Code: CodeBusy, Generation: op.key.Generation, Retryable: true, At: metav1.NewTime(now),
 			Message: "another operation holds this environment's lock; waiting for it to finish or lapse"}
-		st.Phase = v1alpha1.PhaseQueued
-		if op.key.Type == v1alpha1.OperationReset {
-			st.Phase, st.URLs = v1alpha1.PhaseResetting, nil
-		}
+		queuePhase(st, op.key.Type)
 		setSummaryConditions(st, pe.Generation, true)
 		log.Info("environment busy; waiting", "retry_after", st.Operation.RetryAfter.Time)
 		return false
@@ -495,7 +529,7 @@ func (r *Reconciler) fail(pe *v1alpha1.PreviewEnvironment, key opKey, err error,
 	st.LastError = &v1alpha1.ErrorStatus{Code: f.Code, Message: f.Message, Generation: key.Generation, Retryable: f.Retryable, At: metav1.NewTime(now)}
 	st.Phase = v1alpha1.PhaseFailed
 	st.Steps = nil
-	if key.Type == v1alpha1.OperationReset {
+	if key.Type != v1alpha1.OperationApply {
 		st.URLs = nil
 	}
 	setSummaryConditions(st, pe.Generation, false)

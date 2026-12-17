@@ -53,7 +53,7 @@ func (s *Store) deadline(ctx context.Context, p domain.Principal, at time.Time) 
 	defer func() { _ = tx.Rollback(ctx) }()
 	e, err := scanEnvironment(tx.QueryRow(ctx, `SELECT `+environmentColumns+`
 		FROM heimdall.environments
-		WHERE tenant_id=$1 AND desired_state='Running' AND phase<>'Destroyed'
+		WHERE tenant_id=$1 AND desired_state IN ('Running','Sleeping') AND phase<>'Destroyed'
 			AND expires_at <= $2 AND (expires_at <= $3 OR
 				(build_state='ready' AND expiry_warned_for IS DISTINCT FROM expires_at))
 		ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`,

@@ -229,6 +229,9 @@ func (e *Engine) Status(ctx context.Context, spec Spec) (*Status, error) {
 	}
 	result.Generation = rec.Generation
 	result.Phase = rec.Phase
+	if rec.Phase != "ready" {
+		result.URLs = nil
+	}
 	result.Events = rec.Events
 	result.Reset = rec.Reset
 	if rec.Operation == "reset" && !rec.ResetComplete {

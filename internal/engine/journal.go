@@ -13,18 +13,19 @@ import (
 )
 
 type record struct {
-	Generation    int64        `json:"generation"`
-	Digest        string       `json:"digest"`
-	Phase         string       `json:"phase"`
-	Operation     string       `json:"operation"`
-	ResetNonce    int64        `json:"resetNonce,omitempty"`
-	ResetComplete bool         `json:"resetComplete,omitempty"`
-	ResetVerified bool         `json:"resetVerified,omitempty"`
-	ResetSteps    []Event      `json:"resetSteps,omitempty"`
-	Reset         *ResetReport `json:"reset,omitempty"`
-	Holder        string       `json:"holder,omitempty"`
-	LeaseUntil    time.Time    `json:"leaseUntil"`
-	Events        []Event      `json:"events,omitempty"`
+	Generation      int64        `json:"generation"`
+	Digest          string       `json:"digest"`
+	Phase           string       `json:"phase"`
+	Operation       string       `json:"operation"`
+	PowerGeneration int64        `json:"powerGeneration,omitempty"`
+	ResetNonce      int64        `json:"resetNonce,omitempty"`
+	ResetComplete   bool         `json:"resetComplete,omitempty"`
+	ResetVerified   bool         `json:"resetVerified,omitempty"`
+	ResetSteps      []Event      `json:"resetSteps,omitempty"`
+	Reset           *ResetReport `json:"reset,omitempty"`
+	Holder          string       `json:"holder,omitempty"`
+	LeaseUntil      time.Time    `json:"leaseUntil"`
+	Events          []Event      `json:"events,omitempty"`
 }
 type session struct {
 	mu          sync.Mutex
@@ -203,6 +204,7 @@ func (s *session) beginLocked(ctx context.Context, generation int64, digest, ope
 		return failure("engine.reset_incomplete", "retry the incomplete reset nonce before reapplying this generation", nil)
 	}
 	if generation > s.record.Generation {
+		s.record.PowerGeneration = 0
 		s.record.ResetNonce = 0
 		s.record.ResetComplete = false
 		s.record.ResetVerified = false

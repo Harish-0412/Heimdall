@@ -32,6 +32,8 @@ Commands:
   manifest [file]   Print a PreviewEnvironment for the in-cluster agent
   up [file]         Apply a preview using a trusted kube-context
   down              Delete the preview recorded in --state
+  sleep             Stop app pods and routes while retaining managed data
+  wake              Resume the stored preview without rerunning its jobs
   reset             Restore the baseline with --nonce and optional --scenario
   scenarios [file]  List reviewed QA scenarios and reset coverage
   status            Read live deployment status
@@ -59,7 +61,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runBundle(args[1:], stdout, stderr)
 	case "build-plan":
 		return runBuildPlan(args[1:], stdout, stderr)
-	case "up", "down", "reset", "status", "logs", "force-cleanup":
+	case "up", "down", "sleep", "wake", "reset", "status", "logs", "force-cleanup":
 		return runEngine(args[0], args[1:], stdout, stderr)
 	case "scenarios":
 		return runScenarios(args[1:], stdout, stderr)
