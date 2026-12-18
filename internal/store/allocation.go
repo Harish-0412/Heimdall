@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,30 +12,67 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type allocationProfile struct {
+	Running  config.Allocation `json:"running"`
+	Sleeping config.Allocation `json:"sleeping"`
+}
+
+func reservationProfile(ctx context.Context, tx pgx.Tx, e domain.Environment) (*allocationProfile, error) {
+	if e.DesiredState == "Sleeping" || e.Phase == "Waking" {
+		// A new build always arrives as Pending. Only sleep/wake may
+		// reuse the last reservation. Raw agent measurements are irrelevant.
+		var previous *allocationProfile
+		err := tx.QueryRow(ctx, `SELECT allocation_profile FROM heimdall.usage_samples
+ WHERE tenant_id=$1 AND environment_id=$2 AND allocation_state<>'measurement'
+ ORDER BY sampled_at DESC,id DESC LIMIT 1`, e.TenantID, e.ID).Scan(&previous)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if previous != nil {
+			return previous, nil
+		}
+	}
+	// Also handles the first observation of a pre-upgrade reservation.
+	current, err := getPolicy(ctx, tx, domain.Principal{TenantID: e.TenantID})
+	if err != nil {
+		return nil, err
+	}
+	p := config.BaselinePolicy()
+	p.MinMemoryRequestPercent = current.MinMemoryRequestPercent
+	cfg := e.VerifiedConfig(p)
+	if cfg == nil {
+		return nil, nil
+	}
+	return &allocationProfile{
+		Running:  cfg.RequestedAllocation(p, false),
+		Sleeping: cfg.RequestedAllocation(p, true),
+	}, nil
+}
+
 // Append only at reservation boundaries. Pending replacement builds retain
 // the last committed allocation. Sleep and deletion reduce it only when the
 // agent confirms success. This also keeps charging during an outage.
 func appendAllocation(ctx context.Context, tx pgx.Tx, e domain.Environment, state string) error {
 	var a config.Allocation
+	var profile *allocationProfile
 	if state != usage.Released {
-		// Tightening policy must not invalidate a previously admitted reservation.
-		// Only the memory request default depends on the policy's percentages.
-		current, err := getPolicy(ctx, tx, domain.Principal{TenantID: e.TenantID})
+		var err error
+		profile, err = reservationProfile(ctx, tx, e)
 		if err != nil {
 			return err
 		}
-		p := config.BaselinePolicy()
-		p.MinMemoryRequestPercent = current.MinMemoryRequestPercent
-		cfg := e.VerifiedConfig(p)
-		if cfg == nil {
+		switch {
+		case profile == nil:
 			state = usage.Unknown
-		} else {
-			a = cfg.RequestedAllocation(p, state == usage.Sleeping)
+		case state == usage.Sleeping:
+			a = profile.Sleeping
+		default:
+			a = profile.Running
 		}
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO heimdall.usage_samples
- (tenant_id,environment_id,cpu_milli,memory_mi,storage_mi,sampled_at,allocation_state,generation)
- VALUES($1,$2,$3,$4,$5,clock_timestamp(),$6,$7)`, e.TenantID, e.ID, a.CPUMilli, a.MemoryMi, a.StorageMi, state, e.Generation)
+ (tenant_id,environment_id,cpu_milli,memory_mi,storage_mi,sampled_at,allocation_state,generation,allocation_profile)
+ VALUES($1,$2,$3,$4,$5,clock_timestamp(),$6,$7,$8)`, e.TenantID, e.ID, a.CPUMilli, a.MemoryMi, a.StorageMi, state, e.Generation, profile)
 	return err
 }
 

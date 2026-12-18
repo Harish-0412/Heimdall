@@ -3,7 +3,9 @@
 package store_test
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +67,10 @@ func TestLedgerTracksSleepWakeReleaseAndTenantBoundaries(t *testing.T) {
 		t.Fatal("cross-tenant usage", err)
 	}
 	act("sleep")
+	check(usage.Running, 420, 2048)
+	e = runtimePhase(t, f, e, "Sleeping")
+	check(usage.Sleeping, 170, 2048)
+	e = runtimePhase(t, f, e, "Suspending")
 	check(usage.Running, 420, 2048)
 	e = runtimePhase(t, f, e, "Sleeping")
 	check(usage.Sleeping, 170, 2048)
@@ -206,5 +212,133 @@ func TestRequestedResourceQuotasAndBudgetAlerts(t *testing.T) {
 	r, err := s.GetUsage(ctx, p, "2024-11")
 	if err != nil || r.Status != "exceeded" || r.Totals.RunningHours != 28*24 {
 		t.Fatalf("historical report %+v %v", r, err)
+	}
+}
+
+func TestPowerRetainsAllocationAcrossPolicyChanges(t *testing.T) {
+	f := storetest.New(t)
+	ctx, p, s := t.Context(), f.Principal, f.Store
+	e := shopPreview(t, f, 62)
+	policy, err := s.GetPolicy(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := e.VerifiedConfig(policy)
+	if cfg == nil {
+		t.Fatal("missing verified config")
+	}
+	running := cfg.RequestedAllocation(policy, false)
+	sleeping := cfg.RequestedAllocation(policy, true)
+	policy.MinMemoryRequestPercent = 80
+	if err = s.SetPolicy(ctx, p, policy); err != nil {
+		t.Fatal(err)
+	}
+	act := func(action string) {
+		t.Helper()
+		e, err = s.ActEnvironment(ctx, p, e.ID, e.Version, domain.Action{Kind: action}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	act("sleep")
+	e = runtimePhase(t, f, e, "Sleeping")
+	if r, err := s.GetUsage(ctx, p, ""); err != nil || r.Allocation != sleeping {
+		t.Fatalf("changed retained requests at sleep: %+v %v", r.Allocation, err)
+	}
+	act("wake")
+	if r, err := s.GetUsage(ctx, p, ""); err != nil || r.Allocation != running {
+		t.Fatalf("changed deployment at wake: %+v %v", r.Allocation, err)
+	}
+	e = runtimePhase(t, f, e, "Ready")
+	act("retry")
+	if r, err := s.GetUsage(ctx, p, ""); err != nil || r.Allocation.MemoryMi <= running.MemoryMi {
+		t.Fatalf("new deployment did not use the new policy: %+v %v", r.Allocation, err)
+	}
+}
+
+func TestBuildAdmissionKeepsSleepingReservationUntilReplacementCommits(t *testing.T) {
+	f := storetest.New(t)
+	ctx, p, s := t.Context(), f.Principal, f.Store
+	in := shopInput(t, f, 42)
+	spec := (domain.Environment{Spec: in.Spec}).ResetSpec()
+	obs := domain.PullRequestObservation{
+		RepositoryID: f.Repository.ID, Number: 42, HeadSHA: in.Commit, State: "open",
+		Owner: in.Owner, ConfigDigest: spec.Config.SHA256,
+	}
+	if _, err := s.ObservePullRequest(ctx, p, obs); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.GetUsage(ctx, p, ""); err != nil || len(r.Items) != 0 {
+		t.Fatal("first pending build should not reserve compute", err)
+	}
+	build := domain.BuildInput{
+		RepositoryID: obs.RepositoryID, Number: obs.Number, HeadSHA: obs.HeadSHA,
+		Bundle:       "ghcr.io/alpha/bundle@sha256:" + strings.Repeat("f", 64),
+		ConfigDigest: obs.ConfigDigest, RunID: "201", RunAttempt: 1,
+		WorkflowRef: f.Repository.TrustedWorkflowRef, Spec: in.Spec, ExpiresAt: in.ExpiresAt,
+	}
+	e, err := s.CommitBuild(ctx, p, build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = runtimePhase(t, f, runtimePhase(t, f, e, "Provisioning"), "Ready")
+	e, err = s.ActEnvironment(ctx, p, e.ID, e.Version, domain.Action{Kind: "sleep"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = runtimePhase(t, f, e, "Sleeping")
+	obs.ExpectedVersion++
+	obs.HeadSHA = strings.Repeat("b", 40)
+	pending, err := s.ObservePullRequest(ctx, p, obs)
+	if err != nil || pending.BuildState != "pending" || pending.Generation != e.Generation+1 {
+		t.Fatal("failed to open a replacement build", err)
+	}
+	build.Spec = bytes.Replace(in.Spec, []byte(in.Commit), []byte(obs.HeadSHA), 1)
+	build.HeadSHA, build.RunID = obs.HeadSHA, "202"
+	b, err := s.GetBudget(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxCPU := b.Quota.MaxCPUMilli
+	save := func() {
+		t.Helper()
+		b, err = s.SetBudget(ctx, p, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	denied := func(reason error) {
+		t.Helper()
+		if _, err := s.CommitBuild(ctx, p, build); !errors.Is(err, reason) {
+			t.Fatalf("expected %v, got %v", reason, err)
+		}
+		current, err := s.GetEnvironment(ctx, p, e.ID)
+		if err != nil || current.Version != pending.Version || current.BuildState != "pending" || !bytes.Equal(current.Spec, e.Spec) {
+			t.Fatal("rejection changed the committed deployment", err)
+		}
+		r, err := s.GetUsage(ctx, p, "")
+		if err != nil || len(r.Items) != 1 || r.Items[0].State != usage.Sleeping || r.Allocation.CPUMilli != 170 {
+			t.Fatalf("rejection changed the sleeping allocation: %+v %v", r, err)
+		}
+	}
+	b.Quota.MaxCPUMilli = 419
+	save()
+	denied(domain.ErrQuotaExceeded)
+	b.Quota.MaxCPUMilli = maxCPU
+	b.MonthlyLimitCents, b.Mode, b.Rates.CPU = 1, usage.Enforce, 1_000_000
+	save()
+	denied(usage.ErrBudgetExceeded)
+	b.Mode = usage.Observe
+	save()
+	replacement, err := s.CommitBuild(ctx, p, build)
+	if err != nil || replacement.BuildState != "ready" || replacement.ResetSpec().Commit != obs.HeadSHA {
+		t.Fatal("budget denial consumed the build receipt", err)
+	}
+	if _, err = s.CommitBuild(ctx, p, build); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.GetUsage(ctx, p, "")
+	if err != nil || len(r.Items) != 1 || r.Allocation.CPUMilli != 420 || r.Items[0].State != usage.Running {
+		t.Fatalf("replacement was not admitted exactly once: %+v %v", r, err)
 	}
 }

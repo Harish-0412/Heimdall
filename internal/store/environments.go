@@ -549,12 +549,22 @@ func (s *Store) ReportStatus(ctx context.Context, p domain.Principal, id string,
 	if err != nil {
 		return e, err
 	}
-	if priorPhase != e.Phase && (e.Phase == "Sleeping" || e.Phase == "Destroyed") {
-		state := usage.Sleeping
-		if e.Phase == "Destroyed" {
+	if priorPhase != e.Phase {
+		var state string
+		switch {
+		case e.Phase == "Destroyed":
 			state = usage.Released
+		case e.Phase == "Sleeping":
+			state = usage.Sleeping
+		case priorPhase == "Sleeping":
+			// The agent observed drift. Conservatively count running
+			// requests until it confirms scale and route repair.
+			state = usage.Running
 		}
-		if err = appendAllocation(ctx, tx, e, state); err != nil {
+		if state != "" {
+			err = appendAllocation(ctx, tx, e, state)
+		}
+		if err != nil {
 			return e, err
 		}
 	}

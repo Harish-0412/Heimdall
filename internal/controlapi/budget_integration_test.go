@@ -48,7 +48,9 @@ func TestBudgetHTTPScopesVersioningAndRequiredFields(t *testing.T) {
 	send(400, "PUT", "/v1/budget", admin, strings.Replace(body, `"cpuMicrosPerCoreHour":0`, `"cpuMicrosPerCoreHour":null`, 1))
 	send(400, "PUT", "/v1/budget", admin, strings.Replace(body, `"alertPercent":80`, `"alertPercent":130`, 1))
 	send(200, "PUT", "/v1/budget", admin, body)
-	send(409, "PUT", "/v1/budget", admin, body)
+	if conflict := send(409, "PUT", "/v1/budget", admin, body); !strings.Contains(string(conflict), "budget or quotas changed") {
+		t.Fatalf("missing budget conflict guidance: %s", conflict)
+	}
 	for _, tc := range []struct {
 		token string
 		edit  bool

@@ -254,15 +254,16 @@ type HeimdallTenantRoute struct {
 }
 
 type HeimdallUsageSample struct {
-	ID              int64              `json:"id"`
-	TenantID        pgtype.UUID        `json:"tenant_id"`
-	EnvironmentID   string             `json:"environment_id"`
-	CpuMilli        int32              `json:"cpu_milli"`
-	MemoryMi        int32              `json:"memory_mi"`
-	StorageMi       int32              `json:"storage_mi"`
-	SampledAt       pgtype.Timestamptz `json:"sampled_at"`
-	AllocationState string             `json:"allocation_state"`
-	Generation      pgtype.Int8        `json:"generation"`
+	ID                int64              `json:"id"`
+	TenantID          pgtype.UUID        `json:"tenant_id"`
+	EnvironmentID     string             `json:"environment_id"`
+	CpuMilli          int32              `json:"cpu_milli"`
+	MemoryMi          int32              `json:"memory_mi"`
+	StorageMi         int32              `json:"storage_mi"`
+	SampledAt         pgtype.Timestamptz `json:"sampled_at"`
+	AllocationState   string             `json:"allocation_state"`
+	Generation        pgtype.Int8        `json:"generation"`
+	AllocationProfile []byte             `json:"allocation_profile"`
 }
 
 type HeimdallWebhookDelivery struct {

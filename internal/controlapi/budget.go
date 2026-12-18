@@ -2,11 +2,13 @@ package controlapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"time"
 
 	"github.com/heimdall-dev/heimdall/internal/controlapi/gen"
+	"github.com/heimdall-dev/heimdall/internal/domain"
 	"github.com/heimdall-dev/heimdall/internal/usage"
 )
 
@@ -70,6 +72,10 @@ func (s *Server) SetBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.repo.SetBudget(r.Context(), principal(r), b)
+	if errors.Is(err, domain.ErrConflict) {
+		s.fail(w, r, 409, "state.version_conflict", "The budget or quotas changed. Refresh usage and review the latest settings before saving again.")
+		return
+	}
 	if err != nil {
 		s.err(w, r, err)
 		return
