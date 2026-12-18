@@ -57,25 +57,29 @@ type Repository struct {
 	TrustedWorkflowSHA string `json:"trustedWorkflowSha"`
 }
 type Environment struct {
-	ID           string          `json:"id"`
-	TenantID     string          `json:"tenantId"`
-	RepositoryID string          `json:"repositoryId"`
-	ClusterID    string          `json:"clusterId"`
-	Name         string          `json:"name"`
-	PullRequest  int64           `json:"pullRequest"`
-	Owner        string          `json:"owner"`
-	Commit       string          `json:"commit"`
-	Version      int64           `json:"version"`
-	Generation   int64           `json:"generation"`
-	ResetNonce   int64           `json:"resetNonce"`
-	DesiredState string          `json:"desiredState"`
-	Phase        string          `json:"phase"`
-	BuildState   string          `json:"buildState"`
-	Spec         json.RawMessage `json:"spec"`
-	Status       json.RawMessage `json:"status"`
-	ExpiresAt    time.Time       `json:"expiresAt"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
+	ID                 string          `json:"id"`
+	TenantID           string          `json:"tenantId"`
+	RepositoryID       string          `json:"repositoryId"`
+	ClusterID          string          `json:"clusterId"`
+	Name               string          `json:"name"`
+	PullRequest        int64           `json:"pullRequest"`
+	Owner              string          `json:"owner"`
+	Commit             string          `json:"commit"`
+	Version            int64           `json:"version"`
+	Generation         int64           `json:"generation"`
+	ResetNonce         int64           `json:"resetNonce"`
+	DesiredState       string          `json:"desiredState"`
+	Phase              string          `json:"phase"`
+	BuildState         string          `json:"buildState"`
+	Spec               json.RawMessage `json:"spec"`
+	Status             json.RawMessage `json:"status"`
+	ExpiresAt          time.Time       `json:"expiresAt"`
+	ExpiryWarnedFor    *time.Time      `json:"-"`
+	SleepAfterSeconds  int64           `json:"sleepAfterSeconds,omitempty"`
+	ActivityObservedAt *time.Time      `json:"activityObservedAt,omitempty"`
+	IdleSince          *time.Time      `json:"idleSince,omitempty"`
+	CreatedAt          time.Time       `json:"createdAt"`
+	UpdatedAt          time.Time       `json:"updatedAt"`
 }
 type CreateEnvironment struct {
 	ID, RepositoryID, ClusterID, Name, Owner, Commit string
@@ -105,6 +109,7 @@ type Action struct {
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 	DeliveryID string     `json:"-"`
 	LeaseToken string     `json:"-"`
+	CommentID  int64      `json:"-"`
 }
 type DataAttestation struct {
 	RepositoryID string    `json:"repositoryId"`

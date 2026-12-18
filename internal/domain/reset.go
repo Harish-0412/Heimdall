@@ -68,6 +68,7 @@ type ResetHistory struct {
 // These fields are sourced from the deployment, never from an action body.
 type ResetSpec struct {
 	DeploymentGeneration int64
+	Resume               bool
 	Scenario             string
 	Commit               string
 	Config               struct{ Inline, SHA256 string }
@@ -84,13 +85,21 @@ func (e Environment) ResetSpec() ResetSpec {
 	return s
 }
 
-func (e Environment) ResetPlan(policy config.Policy) *ResetPlan {
+// VerifiedConfig parses only the configuration pinned to this commit.
+// Reading a deployed configuration never authorizes a new deployment.
+func (e Environment) VerifiedConfig(policy config.Policy) *config.Config {
 	s := e.ResetSpec()
 	sum := sha256.Sum256([]byte(s.Config.Inline))
 	if s.Config.Inline == "" || s.Config.SHA256 != hex.EncodeToString(sum[:]) || (s.Commit != "" && s.Commit != e.Commit) {
 		return nil
 	}
 	cfg, _ := config.Load(strings.NewReader(s.Config.Inline), policy)
+	return cfg
+}
+
+func (e Environment) ResetPlan(policy config.Policy) *ResetPlan {
+	s := e.ResetSpec()
+	cfg := e.VerifiedConfig(policy)
 	if cfg == nil {
 		return nil
 	}

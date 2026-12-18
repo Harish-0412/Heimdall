@@ -207,8 +207,8 @@ type SmokeTest struct {
 type Preview struct {
 	// TTL is how long the environment lives. Defaults to 48h.
 	TTL Duration `yaml:"ttl"`
-	// SleepAfter scales the environment to zero after this much inactivity.
-	// Disabled when unset.
+	// SleepAfter stops services and workers after verified inactivity.
+	// Managed data stays online. Unset disables automatic sleep.
 	SleepAfter Duration `yaml:"sleepAfter"`
 	// Visibility defaults to "private".
 	Visibility string `yaml:"visibility"`

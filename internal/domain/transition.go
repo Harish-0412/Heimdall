@@ -14,9 +14,12 @@ func Transition(from, to string) error {
 		"Queued":       {"Provisioning", "Failed", "Destroying"},
 		"Provisioning": {"Ready", "Degraded", "Failed", "Destroying"},
 		"Ready":        {"Degraded", "Failed", "Resetting", "Destroying"},
-		"Degraded":     {"Ready", "Failed", "Provisioning", "Resetting", "Destroying"},
+		"Degraded":     {"Ready", "Failed", "Provisioning", "Resetting", "Waking", "Destroying"},
 		"Resetting":    {"Ready", "Degraded", "Failed", "Destroying"},
-		"Failed":       {"Provisioning", "Resetting", "Destroying"},
+		"Suspending":   {"Sleeping", "Failed", "Destroying"},
+		"Sleeping":     {"Suspending", "Failed", "Destroying"},
+		"Waking":       {"Ready", "Failed", "Destroying"},
+		"Failed":       {"Provisioning", "Resetting", "Suspending", "Sleeping", "Waking", "Destroying"},
 		"Destroying":   {"Destroyed", "Failed"},
 		"Destroyed":    {},
 	}
@@ -30,7 +33,7 @@ func Transition(from, to string) error {
 
 func validPhase(phase string) bool {
 	switch phase {
-	case "Pending", "Queued", "Provisioning", "Ready", "Degraded", "Resetting", "Failed", "Destroying", "Destroyed":
+	case "Pending", "Queued", "Provisioning", "Ready", "Degraded", "Resetting", "Suspending", "Sleeping", "Waking", "Failed", "Destroying", "Destroyed":
 		return true
 	}
 	return false

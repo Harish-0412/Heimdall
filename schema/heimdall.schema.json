@@ -144,7 +144,7 @@
       "description": "Environment lifecycle and access.",
       "properties": {
         "sleepAfter": {
-          "description": "Scale to zero after this much inactivity: at least 10m, and shorter than ttl.",
+          "description": "Stop services and workers after verified inactivity. Managed data stays online. Requires connected activity reporting. Use at least 10m and less than ttl.",
           "pattern": "^([0-9]+d|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$",
           "type": "string"
         },
