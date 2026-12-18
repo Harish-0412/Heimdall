@@ -43,6 +43,13 @@ func TestSleepWakeKeepsDataAndResetHistory(t *testing.T) {
 	if _, err = eng.SetSleeping(t.Context(), spec, 5, true); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = eng.Apply(t.Context(), spec); errorCode(err) != "engine.stale_generation" {
+		t.Fatalf("delayed apply during sleep: %v", err)
+	}
+	status, err := eng.Status(t.Context(), spec)
+	if err != nil || status.Phase != "sleeping" || len(status.URLs) != 0 {
+		t.Fatalf("sleeping status %+v %v", status, err)
+	}
 	eng = New(c, time.Minute, nil)
 	result, err = eng.SetSleeping(t.Context(), spec, 6, false)
 	if err != nil || result.Phase != "ready" || len(result.URLs) == 0 {
@@ -71,7 +78,7 @@ func TestSleepWakeKeepsDataAndResetHistory(t *testing.T) {
 }
 
 func TestPowerRecoveryAndFences(t *testing.T) {
-	for _, fail := range []string{"delete HTTPRoute", "update Deployment", "apply Deployment", "wait Deployment/api", "apply HTTPRoute"} {
+	for _, fail := range []string{"delete HTTPRoute", "update Deployment", "apply Deployment", "wait Deployment/api", "apply HTTPRoute", "apply HTTPRoute/web"} {
 		t.Run(fail, func(t *testing.T) {
 			c, spec, _ := deployedShop(t)
 			eng := New(c, time.Minute, nil)
@@ -86,6 +93,9 @@ func TestPowerRecoveryAndFences(t *testing.T) {
 			c.fail = fail
 			if _, err := eng.SetSleeping(t.Context(), spec, generation, sleep); err == nil {
 				t.Fatal("failure was ignored")
+			}
+			if _, err := eng.Apply(t.Context(), spec); errorCode(err) != "engine.stale_generation" {
+				t.Fatalf("delayed apply during recovery: %v", err)
 			}
 			if !sleep {
 				for _, o := range c.objects {

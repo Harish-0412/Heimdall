@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
 	"github.com/heimdall-dev/heimdall/internal/render"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 )
 
@@ -74,7 +76,17 @@ func (e *Engine) SetSleeping(ctx context.Context, spec Spec, generation int64, s
 				return result, err
 			}
 		}
-		if err = step("routes/open", func(c context.Context) error { return e.applyObjects(c, p, routes) }); err != nil {
+		if err = step("routes/open", func(c context.Context) error {
+			if applyErr := e.applyObjects(c, p, routes); applyErr != nil {
+				// One route may have been published before another failed.
+				// The lease still fences this best-effort rollback, even if
+				// the step itself timed out.
+				cleanup, cancel := context.WithTimeout(work, 10*time.Second)
+				defer cancel()
+				return errors.Join(applyErr, e.closeRoutes(cleanup, p, routes))
+			}
+			return nil
+		}); err != nil {
 			return result, err
 		}
 		result.URLs = p.URLs
@@ -151,7 +163,7 @@ func (e *Engine) powerPreflight(ctx context.Context, p *render.Plan, generation 
 	}
 	for _, obj := range p.Objects() {
 		kind := obj.GetObjectKind().GroupVersionKind().Kind
-		if kind != "Deployment" && kind != "StatefulSet" {
+		if kind != "Deployment" && kind != "StatefulSet" && kind != "HTTPRoute" {
 			continue
 		}
 		u, err := asObject(obj)
@@ -163,6 +175,9 @@ func (e *Engine) powerPreflight(ctx context.Context, p *render.Plan, generation 
 			return err
 		}
 		existing, err := e.cluster.Get(ctx, r, p.Namespace, obj.GetName())
+		if kind == "HTTPRoute" && apierrors.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return failure("engine.not_ready", "a required workload is missing", err)
 		}
@@ -172,7 +187,7 @@ func (e *Engine) powerPreflight(ctx context.Context, p *render.Plan, generation 
 		if existing.GetLabels()[render.LabelGeneration] != gen {
 			return failure("engine.generation_conflict", "deployment generation changed", nil)
 		}
-		if waking && existing.GetLabels()["app.kubernetes.io/component"] != "service" && existing.GetLabels()["app.kubernetes.io/component"] != "worker" {
+		if waking && kind != "HTTPRoute" && existing.GetLabels()["app.kubernetes.io/component"] != "service" && existing.GetLabels()["app.kubernetes.io/component"] != "worker" {
 			if err = e.await(ctx, r, existing); err != nil {
 				return err
 			}

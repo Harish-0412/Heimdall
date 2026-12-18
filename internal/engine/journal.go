@@ -197,6 +197,12 @@ func (s *session) beginLocked(ctx context.Context, generation int64, digest, ope
 	if operation != "destroy" && generation == s.record.Generation && s.record.Digest != "" && digest != s.record.Digest {
 		return failure("engine.generation_conflict", "changed specification requires a new generation", nil)
 	}
+	// A delayed apply still carries the original deployment generation.
+	// Only an explicit wake or a new deployment may restore suspended apps.
+	if operation == "apply" && generation == s.record.Generation &&
+		(s.record.Operation == "sleep" || s.record.Operation == "wake" && s.record.Phase != "ready") {
+		return failure("engine.stale_generation", "sleep or wake superseded this deployment attempt", nil)
+	}
 	if operation == "reset" && (generation != s.record.Generation || s.record.Phase != "ready" && s.record.Operation != "reset") {
 		return failure("engine.not_ready", "reset requires a successfully applied current generation", nil)
 	}

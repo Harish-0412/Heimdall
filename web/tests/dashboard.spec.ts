@@ -1516,3 +1516,35 @@ test("live power commands use the confirmed version and handle dormant status", 
   expect(new Set(actions.map((a) => a.idempotencyKey)).size).toBe(2);
   await noOverflow(page);
 });
+
+test("a failed wake can resume without retrying the deployment or resetting data", async ({
+  page,
+}) => {
+  const env = liveEnvironment({ phase: "Failed", status: {} });
+  env.spec.resume = true;
+  const api = await mockAPI(page, [env]);
+  api.onAction = async (route) => {
+    const next = { ...env, generation: 3, version: 8, phase: "Waking" };
+    api.environments = [next];
+    await route.fulfill({ json: next });
+  };
+  await page.goto("/dashboard");
+  await connect(page);
+  await page
+    .getByRole("button", { name: "Inspect acme/catalog #71", exact: true })
+    .click();
+  const details = inspector(page);
+  for (const name of ["Retry", "Reset"]) {
+    await expect(
+      details.getByRole("button", { name, exact: true }),
+    ).toBeDisabled();
+  }
+  await expect(details.getByText(/Wake failed/)).toBeVisible();
+  await details.getByRole("button", { name: "Wake preview" }).click();
+  await page.getByRole("button", { name: "Confirm wake" }).click();
+  await expect(details.getByText(/Restoring services/)).toBeVisible();
+  expect(
+    api.requests.filter((r) => r.method === "POST").map((a) => a.body),
+  ).toEqual([{ action: "wake", version: 7 }]);
+  await noOverflow(page);
+});

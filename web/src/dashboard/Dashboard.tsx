@@ -365,8 +365,11 @@ function Inspector({
   const meta = environmentMeta(env);
   const diagnosis = env.status.diagnoses?.[0];
   const dormant = env.desiredState === "Sleeping";
+  const failedWake =
+    env.desiredState === "Running" && env.spec.resume && env.phase === "Failed";
+  const needsWake = dormant || failedWake;
   const primaryURL =
-    dormant || env.phase === "Waking"
+    needsWake || env.phase === "Waking"
       ? null
       : safeURL(
           env.status.urls?.find((u) => u.primary)?.url ||
@@ -684,21 +687,23 @@ function Inspector({
                 <p className="fd-small">
                   {dormant
                     ? "Routes are paused during sleep. Managed data stays online and continues to incur costs."
-                    : env.phase === "Waking"
-                      ? "Restoring services and workers. Routes reopen after readiness checks pass."
-                      : "An address appears when reported by the agent."}
+                    : failedWake
+                      ? "Wake failed. Check the error and wake again to restore this deployment without rerunning setup."
+                      : env.phase === "Waking"
+                        ? "Restoring services and workers. Routes reopen after readiness checks pass."
+                        : "An address appears when reported by the agent."}
                 </p>
               )}
               <IdleNotice env={env} />
               {((currentReady && env.desiredState === "Running") ||
-                (dormant && ["Sleeping", "Failed"].includes(env.phase))) && (
+                (needsWake && ["Sleeping", "Failed"].includes(env.phase))) && (
                 <button
                   className="fd-secondary fd-power"
                   disabled={Date.parse(env.expiresAt) <= Date.now()}
-                  onClick={() => onAction(dormant ? "wake" : "sleep")}
+                  onClick={() => onAction(needsWake ? "wake" : "sleep")}
                 >
-                  {dormant ? <Play size={14} /> : <Moon size={14} />}
-                  {dormant ? "Wake preview" : "Sleep preview"}
+                  {needsWake ? <Play size={14} /> : <Moon size={14} />}
+                  {needsWake ? "Wake preview" : "Sleep preview"}
                 </button>
               )}
             </div>
@@ -842,7 +847,11 @@ function Inspector({
       <div className="fd-inspector-actions">
         <button
           className="fd-secondary"
-          disabled={env.desiredState !== "Running" || env.phase === "Waking"}
+          disabled={
+            env.desiredState !== "Running" ||
+            env.phase === "Waking" ||
+            failedWake
+          }
           onClick={() => onAction("retry")}
         >
           <RefreshCw size={14} />
@@ -852,6 +861,7 @@ function Inspector({
           className="fd-secondary"
           disabled={
             !["Ready", "Failed", "Degraded"].includes(env.phase) ||
+            failedWake ||
             env.desiredState !== "Running"
           }
           onClick={() => onAction("reset")}

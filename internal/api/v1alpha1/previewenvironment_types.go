@@ -12,8 +12,6 @@ const (
 	DesiredRunning   DesiredState = "Running"
 	DesiredSleeping  DesiredState = "Sleeping"
 	DesiredDestroyed DesiredState = "Destroyed"
-	// Sleeping arrives with P8 (manual sleep/wake). Until then the API rejects
-	// it: a state the agent cannot honour must not be accepted.
 )
 
 // PreviewEnvironmentSpec is the desired state of one preview environment for

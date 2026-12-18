@@ -138,6 +138,13 @@ func (s *Store) CreateEnvironment(ctx context.Context, p domain.Principal, input
 	if replay != nil {
 		return *replay, nil
 	}
+	// Acquire the repository lock before capacity, in the same order as a
+	// PR observation or build. Otherwise the FK check during INSERT can wait
+	// on a GitHub transaction which is itself waiting for the quota row.
+	var repositoryID string
+	if err = tx.QueryRow(ctx, `SELECT id::text FROM heimdall.repositories WHERE id=$1 FOR KEY SHARE`, input.RepositoryID).Scan(&repositoryID); err != nil {
+		return domain.Environment{}, translate(err)
+	}
 	if err = capacity(ctx, tx, p); err != nil {
 		return domain.Environment{}, err
 	}
@@ -239,6 +246,7 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	// incomplete CR for it, or wait for an agent that has nothing to delete.
 	unbuilt := e.BuildState == "pending" && string(e.Spec) == "{}"
 	physical := e.ResetSpec()
+	failedWake := physical.Resume && e.DesiredState == "Running" && e.Phase == "Failed"
 	var reset *domain.ResetRequest
 	if (action.Scenario != "" || action.ReplayOf != 0) && action.Kind != "reset" {
 		return e, domain.ErrInvalidScenario
@@ -254,7 +262,7 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 			}
 			e.DesiredState, e.Phase = "Sleeping", "Suspending"
 		} else {
-			if e.DesiredState != "Sleeping" || (e.Phase != "Sleeping" && e.Phase != "Failed") {
+			if !failedWake && (e.DesiredState != "Sleeping" || (e.Phase != "Sleeping" && e.Phase != "Failed")) {
 				return e, domain.ErrInvalidTransition
 			}
 			e.DesiredState, e.Phase = "Running", "Waking"
@@ -262,14 +270,14 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 		e.Generation++
 		e.Status = raw(map[string]any{})
 	case "retry":
-		if e.DesiredState != "Running" || e.Phase == "Destroyed" || e.Phase == "Destroying" || e.BuildState != "ready" {
+		if e.DesiredState != "Running" || e.Phase == "Destroyed" || e.Phase == "Destroying" || e.Phase == "Waking" || failedWake || e.BuildState != "ready" {
 			return e, domain.ErrInvalidTransition
 		}
 		e.Generation++
 		e.Phase = "Pending"
 		e.Status = raw(map[string]any{})
 	case "reset":
-		if e.DesiredState != "Running" || e.BuildState != "ready" || (e.Phase != "Ready" && e.Phase != "Failed" && e.Phase != "Degraded") {
+		if e.DesiredState != "Running" || failedWake || e.BuildState != "ready" || (e.Phase != "Ready" && e.Phase != "Failed" && e.Phase != "Degraded") {
 			return e, domain.ErrInvalidTransition
 		}
 		request, err := resetRequest(ctx, tx, p, e, action.Scenario)

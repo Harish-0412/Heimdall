@@ -78,6 +78,15 @@ func TestPowerFencesDuplicateStaleAndExpiredRequests(t *testing.T) {
 	if !wake.ResetSpec().Resume || wake.ResetSpec().DeploymentGeneration != e.Generation || wake.Phase != "Waking" || wake.DesiredState != "Running" || wake.ResetNonce != e.ResetNonce {
 		t.Fatalf("incorrect wake request %+v", wake)
 	}
+	deny(wake, "retry")
+	deny(wake, "wake")
+	failed := runtimePhase(t, f, wake, "Failed")
+	deny(failed, "retry")
+	deny(failed, "reset")
+	wake = act(failed, "wake", "")
+	if !wake.ResetSpec().Resume || wake.ResetSpec().DeploymentGeneration != e.Generation || wake.Generation != failed.Generation+1 || wake.Phase != "Waking" {
+		t.Fatal("recovery must retry wake against the same deployment")
+	}
 	wake = runtimePhase(t, f, wake, "Ready")
 	sleep = act(wake, "sleep", "")
 	if sleep.ResetSpec().Resume || sleep.ResetSpec().DeploymentGeneration != e.Generation {
