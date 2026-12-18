@@ -96,10 +96,10 @@ func TestVerifyBuildBindsCurrentPRRunAndReusableWorkflow(t *testing.T) {
 	merge := strings.Repeat("b", 40)
 	workflowSHA := strings.Repeat("c", 40)
 	workflowRef := "platform/heimdall/.github/workflows/preview.yml@" + workflowSHA
-	for _, name := range []string{"valid", "old head", "fork", "closed", "workflow ref", "workflow SHA", "run attempt", "run SHA", "run repository", "run PR link"} {
+	for _, name := range []string{"valid", "old head", "fork", "closed", "workflow ref", "workflow SHA", "run attempt", "old run head", "run merge SHA", "run repository", "run PR link"} {
 		t.Run(name, func(t *testing.T) {
 			prHead, state, headRepo := head, "open", int64(7)
-			runAttempt, runRepo, runPR, runSHA := int64(1), int64(7), int64(101), merge
+			runAttempt, runRepo, runPR, runSHA := int64(1), int64(7), int64(101), head
 			identity := ActionsIdentity{RepositoryID: 7, Repository: "team/shop", PullRequest: 101, SHA: merge, WorkflowRef: workflowRef, WorkflowSHA: workflowSHA, RunID: "42", RunAttempt: 1}
 			switch name {
 			case "old head":
@@ -114,8 +114,10 @@ func TestVerifyBuildBindsCurrentPRRunAndReusableWorkflow(t *testing.T) {
 				identity.WorkflowSHA = strings.Repeat("f", 40)
 			case "run attempt":
 				runAttempt = 2
-			case "run SHA":
-				runSHA = head
+			case "old run head":
+				runSHA = strings.Repeat("d", 40)
+			case "run merge SHA":
+				runSHA = merge
 			case "run repository":
 				runRepo = 99
 			case "run PR link":

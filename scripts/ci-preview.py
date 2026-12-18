@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -31,13 +32,21 @@ def main():
     cli = os.environ["HEIMDALL_CLI"]
     root = pathlib.Path(os.environ["HEIMDALL_APPLICATION"]).resolve(strict=True)
     registry = os.environ["HEIMDALL_REGISTRY"]
-    if not re.fullmatch(r"[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?/[a-z0-9][a-z0-9_./-]*", registry):
+    # Only the separate, operator-pinned acceptance workflow supplies this
+    # literal argument. The ECR entry point never takes it from PR data.
+    rehearsal = sys.argv[1:] == ["--loopback-acceptance"]
+    if sys.argv[1:] and not rehearsal:
+        raise ValueError("unknown CI option")
+    if rehearsal:
+        if registry != "localhost:5016/heimdall-preview" or os.environ.get("AWS_ACCESS_KEY_ID"):
+            raise ValueError("acceptance requires a disposable loopback registry without AWS credentials")
+    elif not re.fullmatch(r"[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?/[a-z0-9][a-z0-9_./-]*", registry):
         raise ValueError("registry must be a customer ECR preview prefix")
     platforms = os.environ["HEIMDALL_PLATFORMS"].split(",")
     if not platforms or len(set(platforms)) != len(platforms) or any(p not in ("linux/amd64", "linux/arm64") for p in platforms):
         raise ValueError("only explicit amd64/arm64 build platforms are accepted")
     endpoint = urllib.parse.urlsplit(os.environ["HEIMDALL_API_URL"])
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.query or endpoint.fragment or endpoint.path not in ("", "/"):
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None or endpoint.query or endpoint.fragment or endpoint.path not in ("", "/"):
         raise ValueError("control API must be an HTTPS origin")
     api = urllib.parse.urlunsplit(endpoint).rstrip("/")
     sha = os.environ["HEIMDALL_HEAD_SHA"]
@@ -71,16 +80,27 @@ def main():
                     raise ValueError("builder returned an invalid digest")
                 image = "{}/{}@{}".format(registry, name, digest)
             else:
+                if rehearsal:
+                    raise ValueError("the disposable registry only carries locally built services")
                 image = item["image"]
                 if not re.fullmatch(r"[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}", image):
                     raise ValueError("prebuilt images must be pinned by SHA-256")
             for platform in platforms:
                 execute(["trivy", "image", "--no-progress", "--scanners", "vuln", "--severity", "HIGH,CRITICAL",
-                         "--exit-code", "1", "--platform", platform, image], root)
+                         "--exit-code", "1", "--platform", platform, image], temp)
             images[name] = image
         layout = str(temp / "bundle")
         execute([cli, "bundle", "pack", "--repo-root", str(root), "--layout", layout], root)
-        bundle = execute([cli, "bundle", "push", "--layout", layout, "--reference", registry + "/bundle:" + tag], root, True).strip()
+        push = [cli, "bundle", "push", "--layout", layout, "--reference", registry + "/bundle:" + tag]
+        if rehearsal:
+            push.append("--plain-http")
+        bundle = execute(push, root, True).strip()
+    if rehearsal:
+        # The customer imports the digest-checked artifact into the kind
+        # registry. Only the endpoint changes, never the image/bundle digest.
+        mirror = "registry.heimdall.test:5016/heimdall-preview"
+        images = {name: image.replace(registry, mirror, 1) for name, image in images.items()}
+        bundle = bundle.replace(registry, mirror, 1)
     payload = json.dumps({"repositoryID": int(os.environ["HEIMDALL_REPOSITORY_ID"]), "pullRequest": int(os.environ["HEIMDALL_PR"]),
                           "commit": sha, "images": images, "bundle": bundle}).encode()
     oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=" + urllib.parse.quote(api, safe="")

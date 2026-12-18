@@ -104,6 +104,7 @@ func (v *OIDCVerifier) Verify(ctx context.Context, token string) (ActionsIdentit
 		NotBefore    int64           `json:"nbf"`
 		IssuedAt     int64           `json:"iat"`
 		RepositoryID string          `json:"repository_id"`
+		OwnerID      string          `json:"repository_owner_id"`
 		Repository   string          `json:"repository"`
 		Ref          string          `json:"ref"`
 		SHA          string          `json:"sha"`
@@ -128,18 +129,16 @@ func (v *OIDCVerifier) Verify(ctx context.Context, token string) (ActionsIdentit
 	if c.Issuer != ActionsIssuer || audience != v.o.Audience || c.Expiry <= now || c.NotBefore > now+30 || c.IssuedAt > now+30 || c.IssuedAt <= 0 || c.Expiry-c.IssuedAt > 15*60 {
 		return id, errors.New("invalid Actions issuer, audience or validity")
 	}
-	defaultSubject := "repo:" + c.Repository + ":pull_request"
-	workflowSubject := defaultSubject + ":job_workflow_ref:" + c.WorkflowRef
-	if c.Event != "pull_request" || (c.Subject != defaultSubject && c.Subject != workflowSubject) {
+	id.RepositoryID, err = strconv.ParseInt(c.RepositoryID, 10, 64)
+	if err != nil || id.RepositoryID <= 0 || strconv.FormatInt(id.RepositoryID, 10) != c.RepositoryID {
+		return id, errors.New("invalid Actions repository ID")
+	}
+	if c.Event != "pull_request" || !pullRequestSubject(c.Subject, c.Repository, c.OwnerID, c.RepositoryID, c.WorkflowRef) {
 		return id, errors.New("only pull-request Actions identities are accepted")
 	}
 	ref := strings.Split(c.Ref, "/")
 	if len(ref) != 4 || ref[0] != "refs" || ref[1] != "pull" || ref[3] != "merge" {
 		return id, errors.New("actions ref is not a pull request")
-	}
-	id.RepositoryID, err = strconv.ParseInt(c.RepositoryID, 10, 64)
-	if err != nil || id.RepositoryID <= 0 {
-		return id, errors.New("invalid Actions repository ID")
 	}
 	id.PullRequest, err = strconv.ParseInt(ref[2], 10, 64)
 	if err != nil || id.PullRequest <= 0 {
@@ -153,6 +152,28 @@ func (v *OIDCVerifier) Verify(ctx context.Context, token string) (ActionsIdentit
 	id.Repository, id.SHA, id.WorkflowRef, id.WorkflowSHA, id.RunID, id.EventName = c.Repository, c.SHA, c.WorkflowRef, c.WorkflowSHA, c.RunID, c.Event
 	return id, nil
 }
+
+// GitHub can include immutable IDs in the repo segment, including in a
+// customized subject. Always construct the entire expected subject from
+// signed claims. VerifyBuild separately binds the repository and workflow
+// to operator registration and the current GitHub run.
+func pullRequestSubject(subject, repository, ownerID, repositoryID, workflow string) bool {
+	owner, repo, ok := strings.Cut(repository, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") || strings.ContainsAny(repository, "@:") {
+		return false
+	}
+	matches := func(segment string) bool {
+		base := "repo:" + segment + ":pull_request"
+		return subject == base || subject == base+":job_workflow_ref:"+workflow
+	}
+	if matches(repository) {
+		return true
+	}
+	id, err := strconv.ParseInt(ownerID, 10, 64)
+	return err == nil && id > 0 && strconv.FormatInt(id, 10) == ownerID &&
+		matches(owner+"@"+ownerID+"/"+repo+"@"+repositoryID)
+}
+
 func (v *OIDCVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -213,7 +234,9 @@ func (v *OIDCVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, err
 }
 
 // VerifyBuild ties a signed OIDC job to GitHub's current PR and run metadata.
-// SHA may be the PR merge commit; the run's PR link binds the actual head.
+// The token's run ID and attempt bind the job to the run. For a pull_request
+// event the token SHA describes the merge commit, while the REST run's head_sha
+// and PR link describe the source commit checked out by the build.
 func (c *Client) VerifyBuild(ctx context.Context, r RepoRef, id ActionsIdentity, headSHA, workflowRef, workflowSHA string) (PullRequest, error) {
 	if id.RepositoryID != r.RepositoryID || id.Repository != r.FullName || id.WorkflowRef != workflowRef || id.WorkflowSHA != workflowSHA || !ValidSHA(headSHA) {
 		return PullRequest{}, errors.New("actions repository or trusted workflow mismatch")
@@ -230,7 +253,7 @@ func (c *Client) VerifyBuild(ctx context.Context, r RepoRef, id ActionsIdentity,
 	if err != nil {
 		return pr, err
 	}
-	if run.ID != runID || run.RunAttempt != id.RunAttempt || run.Repository.ID != r.RepositoryID || run.HeadRepository.ID != r.RepositoryID || run.Event != "pull_request" || run.HeadSHA != id.SHA {
+	if run.ID != runID || run.RunAttempt != id.RunAttempt || run.Repository.ID != r.RepositoryID || run.HeadRepository.ID != r.RepositoryID || run.Event != "pull_request" || run.HeadSHA != headSHA {
 		return pr, errors.New("actions run identity mismatch")
 	}
 	for _, p := range run.PullRequests {

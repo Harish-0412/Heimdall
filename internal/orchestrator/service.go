@@ -25,6 +25,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/githubapp"
 	"github.com/heimdall-dev/heimdall/internal/queue"
 	"github.com/heimdall-dev/heimdall/internal/tracecontext"
+	"github.com/heimdall-dev/heimdall/internal/usage"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -286,19 +287,27 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 	if len(fields) == 0 || fields[0] != "/heimdall" {
 		return s.o.Store.CompleteWebhook(ctx, p, d.DeliveryID, d.LeaseToken)
 	}
+	wantIssue := fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", r.FullName, m.PullRequest)
+	if c.ID != payload.Comment.ID || !strings.EqualFold(c.IssueURL, wantIssue) || c.User.ID <= 0 || c.User.Login == "" {
+		return s.o.Store.RecordCommand(ctx, p, d.DeliveryID, d.LeaseToken, r.ID, m.PullRequest, payload.Comment.ID, "heimdall", "denied", "")
+	}
 	permission, err := s.o.GitHub.Permission(ctx, ref(r), c.User.Login)
 	if err != nil {
 		return err
 	}
-	p.ActorID = "github:" + c.User.Login
+	p.ActorID = fmt.Sprintf("github:%s:%d", c.User.Login, c.User.ID)
 	reply := func(command, outcome, message string) error {
 		return s.o.Store.RecordCommand(ctx, p, d.DeliveryID, d.LeaseToken, r.ID, m.PullRequest, c.ID, command, outcome, message)
 	}
 	if !githubapp.CanMaintain(permission) {
-		return reply("heimdall", "denied", "This command requires current write, maintain, or admin permission on this repository.")
+		name := "heimdall"
+		if len(fields) > 1 && slices.Contains([]string{"delete", "extend", "sleep", "wake", "reset", "retry", "scenario", "approve"}, fields[1]) {
+			name = fields[1]
+		}
+		return reply(name, "denied", "This command requires current write, maintain, or admin permission on this repository.")
 	}
 	if len(fields) < 2 {
-		return reply("heimdall", "invalid", "Use `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, or `/heimdall delete`.")
+		return reply("heimdall", "invalid", "Use `/heimdall sleep`, `/heimdall wake`, `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, or `/heimdall delete`.")
 	}
 	command := fields[1]
 	pr, err := s.o.GitHub.PullRequest(ctx, ref(r), m.PullRequest)
@@ -309,6 +318,9 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 		return reply(command, "denied", "This PR is closed or is from a fork; preview commands are unavailable.")
 	}
 	if command == "approve" {
+		if c.User.Type != "User" {
+			return reply(command, "denied", "A human maintainer must review and approve the current PR commit.")
+		}
 		if len(fields) != 3 || fields[2] != pr.Head.SHA {
 			return reply(command, "invalid", "Approval must name the full current PR head SHA: `/heimdall approve "+pr.Head.SHA+"`.")
 		}
@@ -320,8 +332,8 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 		}
 		return err
 	}
-	if !slices.Contains([]string{"reset", "scenario", "retry", "extend", "delete"}, command) {
-		return reply(command, "invalid", "Unknown Heimdall command. Use reset, scenario <name>, retry, extend, or delete.")
+	if !slices.Contains([]string{"reset", "scenario", "sleep", "wake", "retry", "extend", "delete"}, command) {
+		return reply(command, "invalid", "Unknown Heimdall command. Use sleep, wake, reset, scenario <name>, retry, extend, or delete.")
 	}
 	e, err := s.o.Store.EnvironmentByPullRequest(ctx, p, r.ID, m.PullRequest)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -330,7 +342,7 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 	if err != nil {
 		return err
 	}
-	action := domain.Action{Kind: command, DeliveryID: d.DeliveryID, LeaseToken: d.LeaseToken}
+	action := domain.Action{Kind: command, DeliveryID: d.DeliveryID, LeaseToken: d.LeaseToken, CommentID: c.ID}
 	switch command {
 	case "scenario":
 		if len(fields) != 3 || !config.ValidScenarioName(fields[2]) {
@@ -352,12 +364,15 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 			return reply(command, "invalid", "This command does not accept extra arguments.")
 		}
 	}
-	if action.Kind == "reset" && e.Commit != pr.Head.SHA {
-		return reply(command, "denied", "Wait for a preview of the current PR head before resetting data.")
+	if slices.Contains([]string{"reset", "sleep", "wake"}, action.Kind) && e.Commit != pr.Head.SHA {
+		return reply(command, "denied", "Wait for a preview of the current PR head before running this command.")
 	}
 	_, err = s.o.Store.ActEnvironment(ctx, p, e.ID, e.Version, action, "github-command:"+d.DeliveryID)
 	if errors.Is(err, domain.ErrInvalidScenario) {
 		return reply(command, "invalid", "This preview has no matching QA scenario. Choose a name from the deployed configuration.")
+	}
+	if errors.Is(err, usage.ErrBudgetExceeded) || errors.Is(err, domain.ErrQuotaExceeded) {
+		return reply(command, "denied", "This change would exceed the tenant's budget or resource quota. A maintainer can review usage in the dashboard.")
 	}
 	if errors.Is(err, domain.ErrInvalidTransition) || errors.Is(err, domain.ErrForbidden) {
 		return reply(command, "denied", "The preview's current state or tenant policy does not permit this command.")
@@ -460,6 +475,10 @@ func (s *Service) build(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := s.observe(r.Context(), p, repo, input.PullRequest, "", "")
+	if errors.Is(err, domain.ErrQuotaExceeded) {
+		buildError(w, 409, "policy.quota_exceeded", "Tenant allocation quota reached")
+		return
+	}
 	if err != nil {
 		buildError(w, 409, "github.conflict", "PR changed; retry with its current head")
 		return
@@ -551,6 +570,14 @@ func (s *Service) build(w http.ResponseWriter, r *http.Request) {
 	}
 	specJSON, _ := json.Marshal(spec)
 	e, err = s.o.Store.CommitBuild(r.Context(), p, domain.BuildInput{RepositoryID: repo.ID, Number: input.PullRequest, HeadSHA: input.Commit, Bundle: input.Bundle, Images: input.Images, ConfigDigest: spec.Config.SHA256, BaselineDigest: spec.Config.BaselineSHA256, RunID: id.RunID, RunAttempt: id.RunAttempt, WorkflowRef: id.WorkflowRef, Spec: specJSON, ExpiresAt: expires, PolicySHA256: bundle.ConfigDigest(policyJSON)})
+	if errors.Is(err, usage.ErrBudgetExceeded) {
+		buildError(w, 409, "policy.budget_exceeded", "Tenant budget would be exceeded")
+		return
+	}
+	if errors.Is(err, domain.ErrQuotaExceeded) {
+		buildError(w, 409, "policy.quota_exceeded", "Tenant resource quota reached")
+		return
+	}
 	if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrStaleGeneration) {
 		buildError(w, 409, "github.conflict", "Build was superseded; retry the current head")
 		return
