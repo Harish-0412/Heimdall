@@ -180,6 +180,16 @@ func (f *fakeOperator) Reset(ctx context.Context, spec engine.Spec, nonce int64)
 	return &engine.Result{Phase: "ready", Generation: spec.Context.Generation}, nil
 }
 
+func (f *fakeOperator) SetSleeping(ctx context.Context, spec engine.Spec, generation int64, sleeping bool) (*engine.Result, error) {
+	defer f.enter()()
+	if sleeping {
+		f.s.record(call{"sleep", generation, 0})
+		return &engine.Result{Phase: "sleeping", Generation: spec.Context.Generation}, nil
+	}
+	f.s.record(call{"wake", generation, 0})
+	return readyApply(ctx, spec, f.observe)
+}
+
 func (f *fakeOperator) Destroy(ctx context.Context, spec engine.Spec) (*engine.Result, error) {
 	defer f.enter()()
 	f.s.record(call{"destroy", spec.Context.Generation, 0})
@@ -192,6 +202,11 @@ func (f *fakeOperator) Destroy(ctx context.Context, spec engine.Spec) (*engine.R
 func (f *fakeOperator) Status(_ context.Context, spec engine.Spec) (*engine.Status, error) {
 	if f.s.status != nil {
 		return f.s.status(spec)
+	}
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if n := len(f.s.calls); n > 0 && f.s.calls[n-1].op == "sleep" {
+		return &engine.Status{Result: engine.Result{Phase: "sleeping"}}, nil
 	}
 	return &engine.Status{Result: engine.Result{Phase: "ready"}}, nil
 }

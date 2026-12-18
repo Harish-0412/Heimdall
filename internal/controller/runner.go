@@ -22,6 +22,7 @@ type Operator interface {
 	Prepare(ctx context.Context, spec engine.Spec) (string, error)
 	Apply(ctx context.Context, spec engine.Spec) (*engine.Result, error)
 	Reset(ctx context.Context, spec engine.Spec, nonce int64) (*engine.Result, error)
+	SetSleeping(ctx context.Context, spec engine.Spec, generation int64, sleeping bool) (*engine.Result, error)
 	Destroy(ctx context.Context, spec engine.Spec) (*engine.Result, error)
 	Status(ctx context.Context, spec engine.Spec) (*engine.Status, error)
 }

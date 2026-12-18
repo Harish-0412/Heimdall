@@ -212,7 +212,7 @@ func (a *API) observePreparation(e *Environment, err error) {
 }
 
 func preparationCurrent(e gen.Environment, generation int64) bool {
-	if e.Generation != generation || e.DesiredState != gen.EnvironmentDesiredStateRunning {
+	if e.Generation != generation || e.DesiredState == gen.EnvironmentDesiredStateDestroyed {
 		return false
 	}
 	var committed struct {

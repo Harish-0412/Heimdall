@@ -286,18 +286,21 @@ func (e *Engine) resetPreflight(ctx context.Context, spec Spec, p *render.Plan, 
 		if strings.HasPrefix(job.GetName(), "heimdall-reset-") && job.GetLabels()[render.LabelGeneration] == generation {
 			return failure("engine.reset_prerequisite", "unmarked reset job present; deploy a fresh generation before resetting", nil)
 		}
-		terminal := false
-		for _, raw := range conditions(job) {
-			c, ok := raw.(map[string]any)
-			if ok && c["status"] == "True" && (c["type"] == "Complete" || c["type"] == "Failed") {
-				terminal = true
-			}
-		}
-		if !terminal {
+		if !terminalJob(job) {
 			return failure("engine.busy", "a deployment job is still active", nil)
 		}
 	}
 	return nil
+}
+
+func terminalJob(job *unstructured.Unstructured) bool {
+	for _, raw := range conditions(job) {
+		c, ok := raw.(map[string]any)
+		if ok && c["status"] == "True" && (c["type"] == "Complete" || c["type"] == "Failed") {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) closeRoutes(ctx context.Context, p *render.Plan, routes []render.Object) error {

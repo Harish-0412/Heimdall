@@ -99,8 +99,9 @@ var (
 	deployments  = res("apps", "v1", "deployments", "Deployment", true)
 	statefulsets = res("apps", "v1", "statefulsets", "StatefulSet", true)
 	jobs         = res("batch", "v1", "jobs", "Job", true)
+	httpRoutes   = res("gateway.networking.k8s.io", "v1", "httproutes", "HTTPRoute", true)
 	inventory    = []Resource{jobs, deployments, statefulsets,
-		res("gateway.networking.k8s.io", "v1", "httproutes", "HTTPRoute", true),
+		httpRoutes,
 		res("", "v1", "services", "Service", true), configmaps, secrets,
 		res("networking.k8s.io", "v1", "networkpolicies", "NetworkPolicy", true),
 		res("", "v1", "resourcequotas", "ResourceQuota", true),

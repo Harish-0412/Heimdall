@@ -309,6 +309,8 @@ func runEngine(command string, args []string, stdout, stderr io.Writer) int {
 		result, err = eng.Apply(ctx, spec)
 	case "down":
 		result, err = eng.Destroy(ctx, spec)
+	case "sleep", "wake":
+		result, err = eng.SetSleeping(ctx, spec, 0, command == "sleep")
 	case "reset":
 		result, err = eng.Reset(ctx, spec, *nonce)
 	case "status":

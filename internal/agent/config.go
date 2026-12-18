@@ -56,12 +56,13 @@ type SourceConfig struct {
 // ControlPlaneConfig is operator input. AuthSecret is a pre-created Secret
 // containing enrollment; the agent updates only this Secret with its session.
 type ControlPlaneConfig struct {
-	URL               string `json:"url"`
-	ClusterID         string `json:"clusterID"`
-	AuthSecret        string `json:"authSecret"`
-	AllowLocalHTTP    bool   `json:"allowLocalHTTP,omitempty"`
-	RegistryPlainHTTP bool   `json:"registryPlainHTTP,omitempty"`
-	DockerConfig      string `json:"dockerConfig,omitempty"`
+	URL                   string `json:"url"`
+	ClusterID             string `json:"clusterID"`
+	AuthSecret            string `json:"authSecret"`
+	AllowLocalHTTP        bool   `json:"allowLocalHTTP,omitempty"`
+	RegistryPlainHTTP     bool   `json:"registryPlainHTTP,omitempty"`
+	DockerConfig          string `json:"dockerConfig,omitempty"`
+	ActivityPrometheusURL string `json:"activityPrometheusURL,omitempty"`
 }
 
 // PlatformConfig mirrors render.Platform (docs/rendering.md).
@@ -247,6 +248,12 @@ func (c *Config) validate() error {
 		}
 		if p.ClusterID == "" || p.AuthSecret == "" {
 			bad("source.controlPlane.clusterID and authSecret are required")
+		}
+		if p.ActivityPrometheusURL != "" {
+			u, err := url.Parse(p.ActivityPrometheusURL)
+			if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && (!p.AllowLocalHTTP || u.Scheme != "http")) {
+				bad("source.controlPlane.activityPrometheusURL must be an HTTPS origin without credentials")
+			}
 		}
 	default:
 		bad("source.type %q must be cluster, configmap, file or api", c.Source.Type)
