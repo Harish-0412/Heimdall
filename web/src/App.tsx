@@ -1132,9 +1132,9 @@ export default function App() {
                   </span>
                   <h3>The preview lifecycle.</h3>
                   <p>
-                    GitHub automation needs the new Heimdall App and a live
-                    repository acceptance run. Later phases add access and cloud
-                    validation.
+                    Two pull requests tested GitHub builds, preview updates and
+                    cleanup on Kubernetes. Private access and cloud validation
+                    are next.
                   </p>
                   <ul>
                     <li>
@@ -1142,8 +1142,8 @@ export default function App() {
                       workflow implemented
                     </li>
                     <li>
-                      <span className="planned-dot" /> Own App installation &
-                      live GitHub acceptance
+                      <Check size={14} /> GitHub App verified on a second
+                      repository
                     </li>
                     <li>
                       <span className="planned-dot" /> Authenticated previews &
@@ -1179,7 +1179,7 @@ export default function App() {
                 {[
                   [
                     "What can I use today?",
-                    "The CLI validates, renders, deploys and diagnoses previews. The agent reconciles a cluster and the control API stores policy, history and audit records. GitHub automation is implemented and awaits own App setup and live acceptance.",
+                    "The CLI validates, renders, deploys and diagnoses previews. The agent reconciles a cluster and the control API stores policy, history and audit records. The GitHub App passed a two-PR test using hosted Actions, a private test registry and local Kubernetes.",
                   ],
                   [
                     "Do I need an AWS account?",

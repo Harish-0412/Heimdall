@@ -517,6 +517,7 @@ export function QAPanel({
   const canRun =
     !!plan &&
     env.desiredState === "Running" &&
+    !(env.spec.resume && env.phase === "Failed") &&
     ["Ready", "Degraded", "Failed"].includes(env.phase);
   const run = pinned
     ? data?.items.find((r) => r.generation === pinned)

@@ -21,7 +21,7 @@ Open `http://127.0.0.1:5173/` for the product introduction or
 ## Dashboard behavior
 
 - The default workspace uses sample data. Scenario runs simulate a completed
-  check locally. Other lifecycle actions can remain pending reconciliation.
+  check locally. Sleep and wake also run locally in sample mode.
 - **QA runs** lists the deployed scenarios and evidence for baseline and
   scenario resets. A link with `?env=<id>&run=<generation>&tenant=<tenant>`
   opens an authenticated view. Reruns require explicit confirmation
@@ -39,9 +39,12 @@ Open `http://127.0.0.1:5173/` for the product introduction or
   refresh every 15 seconds; outages preserve the last successful snapshot.
   Logs are requested on demand, scoped to the generation and discarded on
   selection/generation changes or after two minutes.
-- The live API currently omits branch/current-build metadata and allocation cost.
-  Missing data is labelled unavailable. The sample estimate documents its rates
-  and excludes storage/shared infrastructure; it is not a bill.
+- Live **Usage & budget** reports monthly allocation estimates per repository
+  and PR. Administrators can set USD rates, warning and enforcement levels,
+  and quotas. [Lifecycle operations](../docs/lifecycle.md) covers retained
+  charges during sleep and the telemetry needed for automatic sleep.
+- The API omits some branch and build metadata. Unavailable fields stay blank
+  or carry an explicit notice.
 - Setup checkmarks are manual browser-local progress, separate from observed
   cluster heartbeats. The guide links to actual App, Helm and CLI procedures.
 - The document reader renders safe headings, paragraphs, basic lists, tables,
@@ -60,8 +63,9 @@ The build refreshes `public/docs` from repository documentation and copies four
 public contract/setup references. Deploy `dist/` to a static host with an
 `index.html` fallback for `/dashboard` deep links. Assets are root-relative.
 For live use, provide an HTTPS same-origin reverse proxy for `/v1`; the Vite
-development proxy is not part of the production bundle. Production sign-in,
-P6 live acceptance and P7–P10 launch validation remain separate work.
+development proxy is not part of the production bundle. The
+[P6 live run](../docs/p6-live-acceptance.md) used a private test registry.
+Production sign-in and P7–P10 launch validation remain separate work.
 
 ## Verification and launch rehearsal
 

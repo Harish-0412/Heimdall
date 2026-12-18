@@ -99,6 +99,33 @@ paths:
       responses:
         '200': {description: Authorized resumable SSE; event IDs are durable database IDs, content: {text/event-stream: {schema: {type: string}}}}
         default: {$ref: '#/components/responses/Error'}
+  /v1/usage:
+    get:
+      operationId: getUsage
+      description: Estimated tenant allocation costs in USD using the current rate card. Defaults to this UTC month. Projection holds each active reservation through expiry and overdue allocations through month end.
+      parameters:
+        - name: month
+          in: query
+          schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+      responses:
+        '200': {description: Monthly allocation by repository and PR, content: {application/json: {schema: {$ref: '#/components/schemas/UsageReport'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/budget:
+    get:
+      operationId: getBudget
+      responses:
+        '200': {description: Current tenant budget and resource quotas, content: {application/json: {schema: {$ref: '#/components/schemas/Budget'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setBudget
+      description: Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/Budget'}}}
+      responses:
+        '200': {description: Updated budget including its new version, content: {application/json: {schema: {$ref: '#/components/schemas/Budget'}}}}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/policy:
     get:
       operationId: getPolicy
@@ -175,6 +202,19 @@ paths:
       operationId: pullDesired
       responses:
         '200': {description: 'Complete authoritative desired set for authenticated cluster; any error is unknown, never empty', content: {application/json: {schema: {$ref: '#/components/schemas/DesiredSnapshot'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/agent/environments/{environmentID}/activity:
+    parameters:
+      - {$ref: '#/components/parameters/EnvironmentID'}
+    post:
+      operationId: pushActivity
+      description: Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ActivityReport'}}}
+      responses:
+        '204': {description: Accepted. Pull desired state to observe a resulting sleep.}
+        '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /v1/agent/environments/{environmentID}/status:
     parameters:
@@ -295,7 +335,10 @@ components:
         version: {type: integer, format: int64}
         generation: {type: integer, format: int64}
         resetNonce: {type: integer, format: int64}
-        desiredState: {type: string, enum: [Running, Destroyed]}
+        desiredState: {type: string, enum: [Running, Sleeping, Destroyed]}
+        sleepAfterSeconds: {type: integer, format: int64, minimum: 0, description: Zero disables idle sleep.}
+        activityObservedAt: {type: string, format: date-time}
+        idleSince: {type: string, format: date-time}
         phase: {type: string}
         spec: {$ref: '#/components/schemas/JSON'}
         status: {$ref: '#/components/schemas/JSON'}
@@ -313,7 +356,7 @@ components:
       additionalProperties: false
       required: [action, version]
       properties:
-        action: {type: string, enum: [retry, reset, delete, extend]}
+        action: {type: string, enum: [retry, reset, delete, extend, sleep, wake]}
         replayOf: {type: integer, format: int64, minimum: 1, description: Previous generation of the same environment whose scenario fingerprint must match}
         scenario: {type: string, maxLength: 40, pattern: '^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$', description: A declared scenario name for reset only}
         version: {type: integer, format: int64, minimum: 1}
@@ -404,6 +447,93 @@ components:
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/Event'}}
         next: {type: integer, format: int64}
+    Budget:
+      type: object
+      additionalProperties: false
+      required: [version, mode, monthlyLimitCents, alertPercent, rates, quota]
+      properties:
+        version: {type: integer, format: int64, minimum: 1}
+        mode: {type: string, enum: [observe, enforce]}
+        monthlyLimitCents: {type: integer, format: int64, minimum: 0, maximum: 1000000000, description: Zero disables alerts and is only valid in observe mode.}
+        alertPercent: {type: integer, minimum: 1, maximum: 100}
+        rates: {$ref: '#/components/schemas/AllocationRates'}
+        quota: {$ref: '#/components/schemas/TenantQuota'}
+      x-go-type: usage.Budget
+      x-go-type-import: {path: github.com/heimdall-dev/heimdall/internal/usage, name: usage}
+    AllocationRates:
+      type: object
+      additionalProperties: false
+      description: Integer millionths of a US dollar per unit-hour. Cluster and node rates are shared per occupied cluster.
+      required: [cpuMicrosPerCoreHour, memoryMicrosPerGiBHour, storageMicrosPerGiBHour, clusterMicrosPerHour, nodeMicrosPerHour]
+      properties:
+        cpuMicrosPerCoreHour: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+        memoryMicrosPerGiBHour: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+        storageMicrosPerGiBHour: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+        clusterMicrosPerHour: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+        nodeMicrosPerHour: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+    TenantQuota:
+      type: object
+      additionalProperties: false
+      required: [maxEnvironments, maxCpuMilli, maxMemoryMi, maxStorageMi]
+      properties:
+        maxEnvironments: {type: integer, minimum: 1, maximum: 100000}
+        maxCpuMilli: {type: integer, minimum: 1, maximum: 2147483647}
+        maxMemoryMi: {type: integer, minimum: 1, maximum: 2147483647}
+        maxStorageMi: {type: integer, minimum: 1, maximum: 2147483647}
+    Allocation:
+      type: object
+      required: [cpuMilli, memoryMi, storageMi]
+      properties:
+        cpuMilli: {type: integer, minimum: 0}
+        memoryMi: {type: integer, minimum: 0}
+        storageMi: {type: integer, minimum: 0}
+    UsageTotals:
+      type: object
+      required: [runningHours, sleepingHours, unknownHours, cpuCoreHours, memoryGiBHours, storageGiBHours, computeUSD, storageUSD, clusterUSD, nodesUSD, estimatedUSD, hourlyUSD]
+      properties:
+        runningHours: {type: number, format: double, minimum: 0}
+        sleepingHours: {type: number, format: double, minimum: 0}
+        unknownHours: {type: number, format: double, minimum: 0}
+        cpuCoreHours: {type: number, format: double, minimum: 0}
+        memoryGiBHours: {type: number, format: double, minimum: 0}
+        storageGiBHours: {type: number, format: double, minimum: 0}
+        computeUSD: {type: number, format: double, minimum: 0}
+        storageUSD: {type: number, format: double, minimum: 0}
+        clusterUSD: {type: number, format: double, minimum: 0}
+        nodesUSD: {type: number, format: double, minimum: 0}
+        estimatedUSD: {type: number, format: double, minimum: 0}
+        hourlyUSD: {type: number, format: double, minimum: 0}
+    UsageLine:
+      allOf:
+        - {$ref: '#/components/schemas/UsageTotals'}
+        - type: object
+          required: [environmentID, repositoryID, repository, pullRequest, clusterID, state, allocation]
+          properties:
+            environmentID: {type: string}
+            repositoryID: {type: string}
+            repository: {type: string}
+            pullRequest: {type: integer, format: int64}
+            clusterID: {type: string}
+            state: {type: string, enum: [running, sleeping, released, unknown]}
+            allocation: {$ref: '#/components/schemas/Allocation'}
+    UsageReport:
+      type: object
+      required: [tenantID, canEdit, month, from, through, budget, totals, allocation, items, projectedUSD, status, unmetered]
+      properties:
+        tenantID: {type: string}
+        canEdit: {type: boolean}
+        month: {type: string}
+        from: {type: string, format: date-time}
+        through: {type: string, format: date-time}
+        budget: {$ref: '#/components/schemas/Budget'}
+        totals: {$ref: '#/components/schemas/UsageTotals'}
+        allocation: {$ref: '#/components/schemas/Allocation'}
+        items: {type: array, items: {$ref: '#/components/schemas/UsageLine'}}
+        projectedUSD: {type: number, format: double}
+        status: {type: string, enum: [unpriced, unlimited, healthy, warning, projected, exceeded, incomplete]}
+        unmetered: {type: integer}
+      x-go-type: usage.Report
+      x-go-type-import: {path: github.com/heimdall-dev/heimdall/internal/usage, name: usage}
     Policy:
       type: object
       additionalProperties: false
@@ -480,6 +610,17 @@ components:
         tenantSlug: {type: string}
         environments: {type: array, items: {$ref: '#/components/schemas/Environment'}}
         policy: {$ref: '#/components/schemas/Policy'}
+    ActivityReport:
+      type: object
+      additionalProperties: false
+      required: [generation, observedAt, requests, inFlight, activeJobs, queueDepth]
+      properties:
+        generation: {type: integer, format: int64, minimum: 1}
+        observedAt: {type: string, format: date-time}
+        requests: {type: integer, format: int64, minimum: 0}
+        inFlight: {type: integer, format: int64, minimum: 0}
+        activeJobs: {type: integer, format: int64, minimum: 0}
+        queueDepth: {type: integer, format: int64, minimum: 0}
     StatusUpdate:
       type: object
       additionalProperties: false
@@ -488,7 +629,7 @@ components:
         generation: {type: integer, format: int64, minimum: 1}
         version: {type: integer, format: int64, minimum: 1}
         eventID: {type: string, minLength: 1, maxLength: 128}
-        phase: {type: string, enum: [Pending, Queued, Provisioning, Ready, Degraded, Resetting, Failed, Destroying, Destroyed]}
+        phase: {type: string, enum: [Pending, Queued, Provisioning, Ready, Degraded, Resetting, Suspending, Sleeping, Waking, Failed, Destroying, Destroyed]}
         status: {$ref: '#/components/schemas/JSON'}
     LogInput:
       type: object

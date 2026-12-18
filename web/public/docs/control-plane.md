@@ -41,6 +41,12 @@ are embedded in the operator executable.
 
 ## State, isolation and recovery
 
+The [lifecycle operations guide](lifecycle.md) covers migrations, automatic
+expiry, activity reporting, sleep and manual wake. The API also exposes
+`GET /v1/usage` and `GET /v1/budget` for tenant users and `PUT /v1/budget` for
+administrators. Quotas and budget reservations use the same PostgreSQL
+transaction as the accepted intent.
+
 Every mutation runs in a transaction with the authenticated tenant set using
 `set_config(..., true)`. The application role must be a non-owner without
 superuser, `BYPASSRLS`, or privileges that bypass the protected tables. Tables

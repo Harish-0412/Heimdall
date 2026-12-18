@@ -47,10 +47,12 @@ by the agent's own strict parser (`heimdall-agent --check-config`).
 |---|---|---|
 | `image.repository` / `tag` / `digest` | `ghcr.io/heimdall-dev/heimdall-agent` / appVersion / none | Prefer `digest` in production |
 | `replicaCount` | `1` | 1-3; replicas elect a leader, all serve the webhook. 2 gives fast failover and a PodDisruptionBudget |
-| `source.type` | `cluster` | `cluster`: PreviewEnvironments are applied with kubectl. `configmap`: a `DesiredState` document in `source.configMap` (key `source.key`) is the truth and the agent writes the objects |
+| `source.type` | `cluster` | Use `cluster` for direct CRs, `configmap` for a desired-state document or `api` for a connected control plane. |
+| `source.controlPlane.url` / `clusterID` / `authSecret` | empty / empty / `heimdall-agent-auth` | Connected agent origin, enrolled cluster ID and credential Secret. |
+| `source.controlPlane.activityPrometheusURL` | empty | Optional trusted HTTPS origin for inactivity detection. Supply [four aligned signals](../../docs/lifecycle.md#activity-signals) and set `preview.sleepAfter` on eligible previews. |
 | `source.syncInterval` | `30s` | How often a document source is read |
 | `platform.*` | | The cluster as previews see it; `platform.baseDomain` is **required** ([docs/rendering.md](../../docs/rendering.md)) |
-| `policy.*` | private, no secrets | Tenant policy until P5 delivers it ([ADR 0006](../../docs/adr/0006-preview-config-trust-policy.md)) |
+| `policy.*` | private, no secrets | Local policy defaults. Connected agents use tenant policy ([ADR 0006](../../docs/adr/0006-preview-config-trust-policy.md)) |
 | `operations.maxConcurrent` / `stepTimeout` / `resyncInterval` / `maxBackoff` | `4` / `10m` / `5m` / `10m` | Engine work bounds, drift checks and retry cap |
 | `sweeper.enabled` / `dryRun` / `interval` / `gracePeriod` | `true` / `false` / `5m` / `30m` | Orphan removal (see docs/agent.md) |
 | `rbac.clusterWideRead` | `false` | Cluster-wide reads of preview workload kinds (unused by the P3 agent) |
