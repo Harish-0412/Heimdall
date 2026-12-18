@@ -7,15 +7,16 @@ the whole stack (frontend, API, PostgreSQL, Redis, RabbitMQ, workers) into an
 isolated Kubernetes namespace, initialises its schema, runs smoke tests and
 comments the URL on the PR. Close the PR and everything is destroyed.
 
-> Status: **P0–P5 complete; P6 implemented with live acceptance pending** —
+> **P0–P6 complete for the tested deployment.** The project includes
 > configuration, trust policy, secure rendering, lifecycle engine, agent,
 > diagnostics, persistent control plane and GitHub integration.
 > Supply built application images by digest and deploy through the CLI or a
 > `PreviewEnvironment`; `up`, `reset`, `down`, `status`, `logs` and `diagnose`
 > operate on real Kubernetes resources. The outbound agent also accepts API
-> intent. Automatic GitHub delivery requires installing the new own App,
-> configuring the trusted workflow and customer registry, and completing the
-> real repository acceptance test. Defaults contain no synthetic application data.
+> intent. [Two real pull requests](docs/p6-live-acceptance.md) exercised the
+> GitHub App, signed builds and Kubernetes cleanup with a private test registry.
+> Each deployment needs its own App, HTTPS endpoint, pinned workflow and
+> registry. Customer AWS and private gateway validation are separate launch gates.
 > See [the P5/P6 completion review](docs/phase5-6-completion-review.md),
 > [control-plane setup](docs/control-plane.md), [GitHub App setup](docs/github-app-setup.md)
 > and the [roadmap](docs/phases.md).
@@ -132,7 +133,7 @@ make e2e-agent      # P3 exit criteria: the agent on kind, agent kills, sweeper
 make e2e-diagnose   # P4 exit criteria: all 15 failure scenarios, check each diagnosis
 make build-control  # API, operator, orchestrator and Lambda binaries
 make test-integration # restricted PostgreSQL, ephemeral Redis and real LocalStack FIFO
-make e2e-control    # P5 API-only lifecycle, two-replica agent and recovery on kind
+make e2e-control    # connected lifecycle, sleep, wake, usage, budget admission and recovery on kind
 make generate-api generate-sql # regenerate HTTP and database contracts
 ```
 
@@ -156,6 +157,7 @@ browser checks and hosting notes.
 - [Backend design](docs/backend-design.md)
 - [Phases and implementation plan](docs/phases.md)
 - [Control plane and agent setup](docs/control-plane.md)
+- [Expiry, idle detection, sleep, wake, usage and budget controls](docs/lifecycle.md)
 - [Own GitHub App setup and live acceptance](docs/github-app-setup.md)
 - [P5/P6 completion review](docs/phase5-6-completion-review.md)
 - [heimdall.yaml reference](docs/config-reference.md)
