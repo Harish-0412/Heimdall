@@ -15,7 +15,6 @@ domain=p7.preview.test
 host=pr-41.$domain
 signin=signin.$domain
 stage="creating test namespaces and credentials"
-pid=""
 diagnose() {
   local result=$?
   if (( result != 0 )); then
@@ -24,10 +23,9 @@ diagnose() {
     k -n "$internal" get gateway,pods,services -o wide >&2 || true
     k -n "$edge" describe httproute heimdall-private-previews >&2 || true
     k -n "$edge" logs -l app.kubernetes.io/name=heimdall-preview-auth --tail=20 >&2 || true
-    if [[ -f "$work/p7-response" ]]; then head -n1 "$work/p7-response" >&2; fi
-    if [[ -f "$work/p7-port-forward.log" ]]; then tail -n12 "$work/p7-port-forward.log" >&2; fi
+    k -n "$outsider" get pod private-gateway-probe >&2 || true
+    k -n "$outsider" exec private-gateway-probe -- head -n1 /tmp/p7-response >&2 || true
   fi
-  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
 }
 trap diagnose EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=*.$domain" \
@@ -81,14 +79,34 @@ outer=$(k -n "$edge" get svc -l gateway.networking.k8s.io/gateway-name=heimdall-
 [[ "$inner" == heimdall-nginx && -n "$outer" ]]
 [[ $(k -n "$internal" get svc "$inner" -o jsonpath='{.spec.type}') == ClusterIP ]]
 [[ $(k -n "$internal" get svc "$inner" -o jsonpath='{.spec.ports[*].nodePort}') == '' ]]
-k -n "$edge" port-forward "svc/$outer" 18443:443 >"$work/p7-port-forward.log" 2>&1 &
-pid=$!
+stage="starting the client in an independent namespace"
+k -n "$outsider" create configmap gateway-ca --from-file="ca.crt=$work/p7-tls.crt" >/dev/null
+k -n "$outsider" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: private-gateway-probe
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: probe
+      image: $probe
+      command: ["sleep", "1800"]
+      volumeMounts:
+        - {name: ca, mountPath: /p7-tls, readOnly: true}
+  volumes:
+    - name: ca
+      configMap: {name: gateway-ca}
+YAML
+k -n "$outsider" wait --for=condition=Ready pod/private-gateway-probe --timeout=90s >/dev/null
+probe_exec() { k -n "$outsider" exec private-gateway-probe -- "$@"; }
 
 call() {
   local target=$1
   shift
-  curl --noproxy '*' --cacert "$work/p7-tls.crt" --connect-to "$target:443:127.0.0.1:18443" --max-time 8 \
-    --silent --show-error -D "$work/p7-response" -o "$work/p7-body" -w "%{http_code}" "$@" "https://$target/"
+  probe_exec curl --noproxy '*' --cacert /p7-tls/ca.crt --connect-to "$target:443:$outer.$edge.svc:443" --max-time 8 \
+    --silent --show-error -D /tmp/p7-response -o /tmp/p7-body -w "%{http_code}" "$@" "https://$target/"
 }
 stage="checking anonymous sign-in redirect"
 for _ in $(seq 25); do
@@ -97,20 +115,25 @@ for _ in $(seq 25); do
 done
 [[ $(call "$host") == 303 ]]
 stage="checking authentication headers"
-grep -qi '^location: https://github.com/login/oauth/authorize?' "$work/p7-response"
-grep -qi '^set-cookie: __Host-heimdall-preview-login=.*HttpOnly.*Secure' "$work/p7-response"
+probe_exec grep -qi '^location: https://github.com/login/oauth/authorize?' /tmp/p7-response
+probe_exec grep -qi '^set-cookie: __Host-heimdall-preview-login=.*HttpOnly.*Secure' /tmp/p7-response
 stage="checking denied anonymous mutations and forged forwarding headers"
 [[ $(call "$host" --data '' -H "X-Forwarded-Host: $signin") == 401 ]]
 [[ $(call "unknown.$domain" -H "X-Forwarded-Host: $host") == 404 ]]
 
-# Kind's ordinary e2e uses policy-enforcing kindnet. The same Pod proves
-# DNS and connectivity to the public Gateway before checking the inner
-# Gateway and auth Service. A failed Pod setup cannot satisfy the denial.
+# The verified TLS requests above establish the positive control. The same
+# Pod must be denied at both internal DNS names, which must resolve before
+# a connectivity failure can count as a denied request.
 stage="checking network policy from a separate namespace"
-k -n "$outsider" run private-gateway-probe --rm -i --restart=Never --image="$probe" --command -- sh -ec \
-  "curl -ksS --max-time 8 --connect-to '$host:443:$outer.$edge.svc:443' 'https://$host/' >/dev/null
-   if curl -sS --max-time 4 'http://$inner.$internal.svc/' >/dev/null; then exit 1; fi
-   if curl -sS --max-time 4 'http://heimdall-preview-auth.$edge.svc:8080/' >/dev/null; then exit 1; fi"
+for endpoint in "$inner.$internal.svc:80" "heimdall-preview-auth.$edge.svc:8080"; do
+  probe_exec sh -ec '
+    curl -s --max-time 4 "http://$1/" >/dev/null && exit 1
+    result=$?
+    # curl 28 is a network-policy drop. Other errors (including failed
+    # DNS resolution and connection refusal) do not demonstrate isolation.
+    test "$result" -eq 28
+  ' sh "$endpoint"
+done
 
 stage="checking that sleeping previews cannot be reached"
 k -n "$records" patch previewenvironment pr41 --subresource=status --type=merge -p '{"status":{"phase":"Sleeping"}}' >/dev/null

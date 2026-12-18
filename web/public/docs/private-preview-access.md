@@ -86,8 +86,10 @@ before publishing its DNS.
    ```
 
 6. For an existing deployment, remove public access to the previous
-   direct listener before cutover. Reconcile fresh deployment generations
-   so agent-managed routes attach to the named internal listener.
+   direct listener before cutover. Choose a new dedicated internal
+   namespace if an existing Gateway already uses the chart's name.
+   Reconcile fresh deployment generations so agent-managed routes attach
+   to the named internal listener.
    Confirm the old hostname and load balancer path cannot reach a preview
    without authorization. Keep the edge wildcard as the only public route.
 
