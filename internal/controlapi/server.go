@@ -26,6 +26,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/domain"
 	"github.com/heimdall-dev/heimdall/internal/redact"
 	"github.com/heimdall-dev/heimdall/internal/tracecontext"
+	"github.com/heimdall-dev/heimdall/internal/usage"
 	"go.opentelemetry.io/otel"
 )
 
@@ -42,6 +43,10 @@ type Repository interface {
 	ListEnvironments(context.Context, domain.Principal, domain.Page) ([]domain.Environment, error)
 	ActEnvironment(context.Context, domain.Principal, string, int64, domain.Action, string) (domain.Environment, error)
 	ReportStatus(context.Context, domain.Principal, string, domain.StatusUpdate) (domain.Environment, error)
+	ReportActivity(context.Context, domain.Principal, string, domain.Activity) error
+	GetUsage(context.Context, domain.Principal, string) (usage.Report, error)
+	GetBudget(context.Context, domain.Principal) (usage.Budget, error)
+	SetBudget(context.Context, domain.Principal, usage.Budget) (usage.Budget, error)
 	Timeline(context.Context, domain.Principal, string, int64, int) ([]domain.Event, error)
 	ResetRuns(context.Context, domain.Principal, string, int64) (domain.ResetHistory, error)
 	Snapshot(context.Context, domain.Principal) (domain.DesiredSnapshot, error)
@@ -243,7 +248,15 @@ func (s *Server) err(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, domain.ErrInvalidTransition):
 		s.fail(w, r, 409, "state.invalid_transition", "This action is not valid in the environment's current state")
 	case errors.Is(err, domain.ErrQuotaExceeded):
-		s.fail(w, r, 409, "policy.quota_exceeded", "The tenant environment quota was exceeded")
+		s.fail(w, r, 409, "policy.quota_exceeded", "The allocation exceeds the tenant quota or metering has not caught up. Check preview count, requested CPU, memory and storage.")
+	case errors.Is(err, usage.ErrBudgetExceeded):
+		s.fail(w, r, 409, "policy.budget_exceeded", "This change exceeds the tenant budget or its cost cannot be verified. Review usage and the projected allocation through expiry.")
+	case errors.Is(err, usage.ErrInvalidBudget):
+		s.fail(w, r, 400, "policy.invalid_budget", "Provide a complete versioned budget, rates and positive quotas. Enforcement requires a nonzero limit and rates.")
+	case errors.Is(err, usage.ErrInvalidMonth):
+		s.fail(w, r, 400, "usage.invalid_month", "Choose a UTC month from January 2000 through this month in YYYY-MM format.")
+	case errors.Is(err, domain.ErrActivity):
+		s.fail(w, r, 400, "activity.invalid", "Report all four non-negative counters for a fresh, ordered 60-second observation")
 	default:
 		s.opts.Logger.ErrorContext(r.Context(), "API storage operation failed", "request_id", requestID(r), "error", redact.Patterns(err.Error()))
 		s.fail(w, r, 503, "api.unavailable", "The control plane is temporarily unavailable; retry with the same idempotency key")
@@ -500,7 +513,7 @@ func toEnvironment(e domain.Environment) gen.Environment {
 	if len(status) == 0 {
 		status = json.RawMessage(`{}`)
 	}
-	return gen.Environment{Id: e.ID, TenantID: e.TenantID, RepositoryID: e.RepositoryID, ClusterID: e.ClusterID, Name: e.Name, Version: e.Version, Generation: e.Generation, ResetNonce: e.ResetNonce, DesiredState: gen.EnvironmentDesiredState(e.DesiredState), Phase: e.Phase, Spec: e.Spec, Status: status, ExpiresAt: e.ExpiresAt, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt}
+	return gen.Environment{Id: e.ID, TenantID: e.TenantID, RepositoryID: e.RepositoryID, ClusterID: e.ClusterID, Name: e.Name, Version: e.Version, Generation: e.Generation, ResetNonce: e.ResetNonce, DesiredState: gen.EnvironmentDesiredState(e.DesiredState), Phase: e.Phase, SleepAfterSeconds: &e.SleepAfterSeconds, ActivityObservedAt: e.ActivityObservedAt, IdleSince: e.IdleSince, Spec: e.Spec, Status: status, ExpiresAt: e.ExpiresAt, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt}
 }
 func toEvent(e domain.Event) gen.Event {
 	data := e.Payload

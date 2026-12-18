@@ -14,6 +14,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/controlapi"
 	"github.com/heimdall-dev/heimdall/internal/controlruntime"
 	"github.com/heimdall-dev/heimdall/internal/githubapp"
+	"github.com/heimdall-dev/heimdall/internal/lifecycle"
 	"github.com/heimdall-dev/heimdall/internal/tracecontext"
 	"github.com/redis/go-redis/v9"
 )
@@ -75,6 +76,18 @@ func run() error {
 		}
 	}
 	server := &http.Server{Addr: *listen, Handler: controlapi.New(s, opts).Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10}
+	// Keep deadlines independent of GitHub credentials, SQS and agent
+	// connectivity. Stop the worker before closing its database pool.
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		lifecycle.Run(workerCtx, s)
+	}()
+	defer func() {
+		stopWorker()
+		<-workerDone
+	}()
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	slog.Info("control API listening", "address", *listen)

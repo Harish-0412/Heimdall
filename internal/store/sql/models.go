@@ -95,25 +95,29 @@ type HeimdallDiagnosis struct {
 }
 
 type HeimdallEnvironment struct {
-	ID           string             `json:"id"`
-	TenantID     pgtype.UUID        `json:"tenant_id"`
-	RepositoryID pgtype.UUID        `json:"repository_id"`
-	ClusterID    pgtype.UUID        `json:"cluster_id"`
-	Name         string             `json:"name"`
-	PullRequest  int64              `json:"pull_request"`
-	Owner        string             `json:"owner"`
-	CommitSha    string             `json:"commit_sha"`
-	Version      int64              `json:"version"`
-	Generation   int64              `json:"generation"`
-	ResetNonce   int64              `json:"reset_nonce"`
-	DesiredState string             `json:"desired_state"`
-	Phase        string             `json:"phase"`
-	BuildState   string             `json:"build_state"`
-	Spec         []byte             `json:"spec"`
-	Status       []byte             `json:"status"`
-	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ID                 string             `json:"id"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+	RepositoryID       pgtype.UUID        `json:"repository_id"`
+	ClusterID          pgtype.UUID        `json:"cluster_id"`
+	Name               string             `json:"name"`
+	PullRequest        int64              `json:"pull_request"`
+	Owner              string             `json:"owner"`
+	CommitSha          string             `json:"commit_sha"`
+	Version            int64              `json:"version"`
+	Generation         int64              `json:"generation"`
+	ResetNonce         int64              `json:"reset_nonce"`
+	DesiredState       string             `json:"desired_state"`
+	Phase              string             `json:"phase"`
+	BuildState         string             `json:"build_state"`
+	Spec               []byte             `json:"spec"`
+	Status             []byte             `json:"status"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ExpiryWarnedFor    pgtype.Timestamptz `json:"expiry_warned_for"`
+	SleepAfterSeconds  int64              `json:"sleep_after_seconds"`
+	ActivityObservedAt pgtype.Timestamptz `json:"activity_observed_at"`
+	IdleSince          pgtype.Timestamptz `json:"idle_since"`
 }
 
 type HeimdallEvent struct {
@@ -200,6 +204,8 @@ type HeimdallQuota struct {
 	MaxCpuMilli     int32       `json:"max_cpu_milli"`
 	MaxMemoryMi     int32       `json:"max_memory_mi"`
 	MaxStorageMi    int32       `json:"max_storage_mi"`
+	BudgetVersion   int64       `json:"budget_version"`
+	CostSettings    []byte      `json:"cost_settings"`
 }
 
 type HeimdallRepository struct {
@@ -248,13 +254,16 @@ type HeimdallTenantRoute struct {
 }
 
 type HeimdallUsageSample struct {
-	ID            int64              `json:"id"`
-	TenantID      pgtype.UUID        `json:"tenant_id"`
-	EnvironmentID string             `json:"environment_id"`
-	CpuMilli      int32              `json:"cpu_milli"`
-	MemoryMi      int32              `json:"memory_mi"`
-	StorageMi     int32              `json:"storage_mi"`
-	SampledAt     pgtype.Timestamptz `json:"sampled_at"`
+	ID                int64              `json:"id"`
+	TenantID          pgtype.UUID        `json:"tenant_id"`
+	EnvironmentID     string             `json:"environment_id"`
+	CpuMilli          int32              `json:"cpu_milli"`
+	MemoryMi          int32              `json:"memory_mi"`
+	StorageMi         int32              `json:"storage_mi"`
+	SampledAt         pgtype.Timestamptz `json:"sampled_at"`
+	AllocationState   string             `json:"allocation_state"`
+	Generation        pgtype.Int8        `json:"generation"`
+	AllocationProfile []byte             `json:"allocation_profile"`
 }
 
 type HeimdallWebhookDelivery struct {

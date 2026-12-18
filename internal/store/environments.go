@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/heimdall-dev/heimdall/internal/domain"
+	"github.com/heimdall-dev/heimdall/internal/usage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -64,7 +65,11 @@ func actionSpec(e domain.Environment, action domain.Action, baseline int64) json
 	if action.Kind != "extend" {
 		delete(spec, "scenario")
 		delete(spec, "deploymentGeneration")
-		if e.ResetNonce > 0 {
+		delete(spec, "resume")
+		if action.Kind == "wake" {
+			spec["resume"] = true
+		}
+		if e.ResetNonce > 0 || action.Kind == "sleep" || action.Kind == "wake" {
 			spec["deploymentGeneration"] = baseline
 		}
 		if action.Kind == "reset" && action.Scenario != "" {
@@ -76,6 +81,11 @@ func actionSpec(e domain.Environment, action domain.Action, baseline int64) json
 	return raw(spec)
 }
 func deployment(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environment) error {
+	if e.BuildState == "ready" && e.DesiredState == "Running" && (e.Phase == "Pending" || e.Phase == "Waking") {
+		if err := admitAllocation(ctx, tx, p, e, true); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO heimdall.deployments(id,tenant_id,environment_id,generation,commit_sha,spec) VALUES($1,$2,$3,$4,$5,$6)`, uuid.NewString(), p.TenantID, e.ID, e.Generation, e.Commit, e.Spec)
 	return err
 }
@@ -85,7 +95,7 @@ func capacity(ctx context.Context, tx pgx.Tx, p domain.Principal) error {
 	if err != nil {
 		return translate(err)
 	}
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM heimdall.environments WHERE desired_state='Running' AND phase<>'Destroyed'`).Scan(&count); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM heimdall.environments WHERE desired_state IN ('Running','Sleeping') AND phase<>'Destroyed'`).Scan(&count); err != nil {
 		return err
 	}
 	if count >= maximum {
@@ -128,6 +138,13 @@ func (s *Store) CreateEnvironment(ctx context.Context, p domain.Principal, input
 	if replay != nil {
 		return *replay, nil
 	}
+	// Acquire the repository lock before capacity, in the same order as a
+	// PR observation or build. Otherwise the FK check during INSERT can wait
+	// on a GitHub transaction which is itself waiting for the quota row.
+	var repositoryID string
+	if err = tx.QueryRow(ctx, `SELECT id::text FROM heimdall.repositories WHERE id=$1 FOR KEY SHARE`, input.RepositoryID).Scan(&repositoryID); err != nil {
+		return domain.Environment{}, translate(err)
+	}
 	if err = capacity(ctx, tx, p); err != nil {
 		return domain.Environment{}, err
 	}
@@ -136,7 +153,8 @@ func (s *Store) CreateEnvironment(ctx context.Context, p domain.Principal, input
 		return e, err
 	}
 	e.Spec = mutateSpec(e)
-	if _, err = tx.Exec(ctx, `UPDATE heimdall.environments SET spec=$2 WHERE id=$1`, e.ID, e.Spec); err != nil {
+	e.SleepAfterSeconds = sleepAfter(e)
+	if _, err = tx.Exec(ctx, `UPDATE heimdall.environments SET spec=$2, sleep_after_seconds=$3 WHERE id=$1`, e.ID, e.Spec, e.SleepAfterSeconds); err != nil {
 		return e, err
 	}
 	if err = deployment(ctx, tx, p, e); err != nil {
@@ -160,7 +178,15 @@ func (s *Store) CreateEnvironment(ctx context.Context, p domain.Principal, input
 	return e, tx.Commit(ctx)
 }
 func updateEnvironment(ctx context.Context, tx pgx.Tx, e domain.Environment, version int64) (domain.Environment, error) {
-	return scanEnvironment(tx.QueryRow(ctx, `UPDATE heimdall.environments SET commit_sha=$2,generation=$3,reset_nonce=$4,desired_state=$5,phase=$6,build_state=$7,spec=$8,status=$9,expires_at=$10,version=version+1,updated_at=now() WHERE id=$1 AND version=$11 RETURNING `+environmentColumns, e.ID, e.Commit, e.Generation, e.ResetNonce, e.DesiredState, e.Phase, e.BuildState, e.Spec, e.Status, e.ExpiresAt, version))
+	if e.Phase == "Pending" {
+		e.SleepAfterSeconds = sleepAfter(e)
+	}
+	return scanEnvironment(tx.QueryRow(ctx, `UPDATE heimdall.environments SET
+		commit_sha=$2,generation=$3,reset_nonce=$4,desired_state=$5,phase=$6,build_state=$7,
+		spec=$8,status=$9,expires_at=$10,version=version+1,updated_at=now(),sleep_after_seconds=$12,
+		idle_since=CASE WHEN generation=$3 AND phase='Ready' AND $6='Ready' THEN idle_since END,
+		activity_observed_at=CASE WHEN generation=$3 AND phase='Ready' AND $6='Ready' THEN activity_observed_at END
+		WHERE id=$1 AND version=$11 RETURNING `+environmentColumns, e.ID, e.Commit, e.Generation, e.ResetNonce, e.DesiredState, e.Phase, e.BuildState, e.Spec, e.Status, e.ExpiresAt, version, e.SleepAfterSeconds))
 }
 func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id string, expectedVersion int64, action domain.Action, key string) (domain.Environment, error) {
 	if err := requireHuman(p); err != nil {
@@ -193,6 +219,18 @@ func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id strin
 	if err != nil {
 		return e, err
 	}
+	if action.DeliveryID != "" {
+		command := action.Kind
+		if action.Scenario != "" {
+			command = "scenario"
+		}
+		if err = audit(ctx, tx, p, "github.command", action.DeliveryID, map[string]any{
+			"repositoryId": e.RepositoryID, "pullRequest": e.PullRequest, "commentId": action.CommentID,
+			"command": command, "outcome": "accepted", "generation": e.Generation,
+		}); err != nil {
+			return e, err
+		}
+	}
 	if err = completeDelivery(ctx, tx, p, action.DeliveryID, action.LeaseToken); err != nil {
 		return e, err
 	}
@@ -204,20 +242,42 @@ func (s *Store) ActEnvironment(ctx context.Context, p domain.Principal, id strin
 func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environment, action domain.Action) (domain.Environment, error) {
 	old := e.Version
 	oldGeneration := e.Generation
+	// A first PR waiting for CI has no runtime spec. Never manufacture an
+	// incomplete CR for it, or wait for an agent that has nothing to delete.
+	unbuilt := e.BuildState == "pending" && string(e.Spec) == "{}"
+	physical := e.ResetSpec()
+	failedWake := physical.Resume && e.DesiredState == "Running" && e.Phase == "Failed"
 	var reset *domain.ResetRequest
 	if (action.Scenario != "" || action.ReplayOf != 0) && action.Kind != "reset" {
 		return e, domain.ErrInvalidScenario
 	}
 	switch action.Kind {
+	case "sleep", "wake":
+		if e.BuildState != "ready" || !e.ExpiresAt.After(time.Now().UTC()) {
+			return e, domain.ErrInvalidTransition
+		}
+		if action.Kind == "sleep" {
+			if e.DesiredState != "Running" || e.Phase != "Ready" {
+				return e, domain.ErrInvalidTransition
+			}
+			e.DesiredState, e.Phase = "Sleeping", "Suspending"
+		} else {
+			if !failedWake && (e.DesiredState != "Sleeping" || (e.Phase != "Sleeping" && e.Phase != "Failed")) {
+				return e, domain.ErrInvalidTransition
+			}
+			e.DesiredState, e.Phase = "Running", "Waking"
+		}
+		e.Generation++
+		e.Status = raw(map[string]any{})
 	case "retry":
-		if e.DesiredState != "Running" || e.Phase == "Destroyed" || e.Phase == "Destroying" || e.BuildState != "ready" {
+		if e.DesiredState != "Running" || e.Phase == "Destroyed" || e.Phase == "Destroying" || e.Phase == "Waking" || failedWake || e.BuildState != "ready" {
 			return e, domain.ErrInvalidTransition
 		}
 		e.Generation++
 		e.Phase = "Pending"
 		e.Status = raw(map[string]any{})
 	case "reset":
-		if e.DesiredState != "Running" || e.BuildState != "ready" || (e.Phase != "Ready" && e.Phase != "Failed" && e.Phase != "Degraded") {
+		if e.DesiredState != "Running" || failedWake || e.BuildState != "ready" || (e.Phase != "Ready" && e.Phase != "Failed" && e.Phase != "Degraded") {
 			return e, domain.ErrInvalidTransition
 		}
 		request, err := resetRequest(ctx, tx, p, e, action.Scenario)
@@ -242,10 +302,13 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 		e.Generation++
 		e.DesiredState = "Destroyed"
 		e.Phase = "Destroying"
+		if unbuilt {
+			e.Phase = "Destroyed"
+		}
 		e.BuildState = "ready"
 		e.Status = raw(map[string]any{})
 	case "extend":
-		if e.DesiredState != "Running" || action.ExpiresAt == nil || !action.ExpiresAt.After(e.ExpiresAt) {
+		if e.DesiredState == "Destroyed" || action.ExpiresAt == nil || !action.ExpiresAt.After(e.ExpiresAt) {
 			return e, domain.ErrInvalidTransition
 		}
 		policy, err := getPolicy(ctx, tx, p)
@@ -262,19 +325,36 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	baseline := e.Generation
 	if reset != nil {
 		baseline = reset.Inputs.DeploymentGeneration
+	} else if action.Kind == "sleep" || action.Kind == "wake" {
+		baseline = physical.DeploymentGeneration
 	}
-	e.Spec = actionSpec(e, action, baseline)
+	// A pending replacement build retains the prior deployed generation.
+	// Rewriting a prior projection on extend would approve a build early.
+	if !unbuilt && (e.BuildState != "pending" || action.Kind != "extend") {
+		e.Spec = actionSpec(e, action, baseline)
+	}
 	var err error
 	e, err = updateEnvironment(ctx, tx, e, old)
 	if err != nil {
 		return e, err
 	}
-	if e.Generation != oldGeneration {
+	if action.Kind == "extend" && !unbuilt {
+		if err = admitAllocation(ctx, tx, p, e, false); err != nil {
+			return e, err
+		}
+	}
+	if e.Generation != oldGeneration && !unbuilt {
 		if err = deployment(ctx, tx, p, e); err != nil {
 			return e, err
 		}
 	}
 	payload := map[string]any{"phase": e.Phase}
+	if action.Kind == "extend" || action.Kind == "delete" {
+		payload["expiresAt"] = e.ExpiresAt
+	}
+	if p.Kind == "lifecycle" {
+		payload["reason"] = action.Reason
+	}
 	if reset != nil {
 		payload["request"] = reset
 	}
@@ -309,6 +389,11 @@ func (s *Store) DeployEnvironment(ctx context.Context, p domain.Principal, id st
 		return e, domain.ErrConflict
 	}
 	old := e.Version
+	if e.DesiredState == "Destroyed" {
+		if err = capacity(ctx, tx, p); err != nil {
+			return e, err
+		}
+	}
 	e.Generation++
 	e.Commit = input.Commit
 	e.Spec = input.Spec
@@ -432,10 +517,17 @@ func (s *Store) ReportStatus(ctx context.Context, p domain.Principal, id string,
 	if e.DesiredState == "Destroyed" && u.Phase != "Destroying" && u.Phase != "Destroyed" && u.Phase != "Failed" {
 		return e, domain.ErrInvalidTransition
 	}
-	if e.DesiredState == "Running" && (u.Phase == "Destroying" || u.Phase == "Destroyed") {
+	if e.DesiredState != "Destroyed" && (u.Phase == "Destroying" || u.Phase == "Destroyed") {
 		return e, domain.ErrInvalidTransition
 	}
-	if u.Phase == "Ready" && e.ResetNonce > 0 && e.ResetSpec().DeploymentGeneration < e.Generation {
+	if e.DesiredState == "Sleeping" && u.Phase != "Suspending" && u.Phase != "Sleeping" && u.Phase != "Failed" {
+		return e, domain.ErrInvalidTransition
+	}
+	spec := e.ResetSpec()
+	if (u.Phase == "Sleeping" || u.Phase == "Suspending") && e.DesiredState != "Sleeping" || u.Phase == "Waking" && !spec.Resume {
+		return e, domain.ErrInvalidTransition
+	}
+	if u.Phase == "Ready" && e.ResetNonce > 0 && !spec.Resume && spec.DeploymentGeneration < e.Generation {
 		if err = validateResetReceipt(ctx, tx, e, u.Status); err != nil {
 			return e, err
 		}
@@ -450,11 +542,31 @@ func (s *Store) ReportStatus(ctx context.Context, p domain.Principal, id string,
 	}
 	old := e.Version
 	priorStatus := append(json.RawMessage(nil), e.Status...)
+	priorPhase := e.Phase
 	e.Phase = u.Phase
 	e.Status = u.Status
 	e, err = updateEnvironment(ctx, tx, e, old)
 	if err != nil {
 		return e, err
+	}
+	if priorPhase != e.Phase {
+		var state string
+		switch {
+		case e.Phase == "Destroyed":
+			state = usage.Released
+		case e.Phase == "Sleeping":
+			state = usage.Sleeping
+		case priorPhase == "Sleeping":
+			// The agent observed drift. Conservatively count running
+			// requests until it confirms scale and route repair.
+			state = usage.Running
+		}
+		if state != "" {
+			err = appendAllocation(ctx, tx, e, state)
+		}
+		if err != nil {
+			return e, err
+		}
 	}
 	if err = event(ctx, tx, p, e, "status", map[string]any{"phase": u.Phase, "step": u.Step, "status": u.Status}, u.EventID); err != nil {
 		return e, err

@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	config "github.com/heimdall-dev/heimdall/internal/config"
 	wire "github.com/heimdall-dev/heimdall/internal/controlapi/wire"
+	usage "github.com/heimdall-dev/heimdall/internal/usage"
 	"github.com/oapi-codegen/runtime"
 )
 
@@ -31,6 +32,8 @@ const (
 	Extend ActionAction = "extend"
 	Reset  ActionAction = "reset"
 	Retry  ActionAction = "retry"
+	Sleep  ActionAction = "sleep"
+	Wake   ActionAction = "wake"
 )
 
 // Valid indicates whether the value is a known member of the ActionAction enum.
@@ -43,6 +46,10 @@ func (e ActionAction) Valid() bool {
 	case Reset:
 		return true
 	case Retry:
+		return true
+	case Sleep:
+		return true
+	case Wake:
 		return true
 	default:
 		return false
@@ -71,6 +78,7 @@ func (e ClusterInputTier) Valid() bool {
 const (
 	EnvironmentDesiredStateDestroyed EnvironmentDesiredState = "Destroyed"
 	EnvironmentDesiredStateRunning   EnvironmentDesiredState = "Running"
+	EnvironmentDesiredStateSleeping  EnvironmentDesiredState = "Sleeping"
 )
 
 // Valid indicates whether the value is a known member of the EnvironmentDesiredState enum.
@@ -79,6 +87,8 @@ func (e EnvironmentDesiredState) Valid() bool {
 	case EnvironmentDesiredStateDestroyed:
 		return true
 	case EnvironmentDesiredStateRunning:
+		return true
+	case EnvironmentDesiredStateSleeping:
 		return true
 	default:
 		return false
@@ -156,6 +166,9 @@ const (
 	StatusUpdatePhaseQueued       StatusUpdatePhase = "Queued"
 	StatusUpdatePhaseReady        StatusUpdatePhase = "Ready"
 	StatusUpdatePhaseResetting    StatusUpdatePhase = "Resetting"
+	StatusUpdatePhaseSleeping     StatusUpdatePhase = "Sleeping"
+	StatusUpdatePhaseSuspending   StatusUpdatePhase = "Suspending"
+	StatusUpdatePhaseWaking       StatusUpdatePhase = "Waking"
 )
 
 // Valid indicates whether the value is a known member of the StatusUpdatePhase enum.
@@ -179,6 +192,36 @@ func (e StatusUpdatePhase) Valid() bool {
 		return true
 	case StatusUpdatePhaseResetting:
 		return true
+	case StatusUpdatePhaseSleeping:
+		return true
+	case StatusUpdatePhaseSuspending:
+		return true
+	case StatusUpdatePhaseWaking:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsageLineState.
+const (
+	UsageLineStateReleased UsageLineState = "released"
+	UsageLineStateRunning  UsageLineState = "running"
+	UsageLineStateSleeping UsageLineState = "sleeping"
+	UsageLineStateUnknown  UsageLineState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the UsageLineState enum.
+func (e UsageLineState) Valid() bool {
+	switch e {
+	case UsageLineStateReleased:
+		return true
+	case UsageLineStateRunning:
+		return true
+	case UsageLineStateSleeping:
+		return true
+	case UsageLineStateUnknown:
+		return true
 	default:
 		return false
 	}
@@ -201,11 +244,40 @@ type Action struct {
 // ActionAction defines model for Action.Action.
 type ActionAction string
 
+// ActivityReport defines model for ActivityReport.
+type ActivityReport struct {
+	ActiveJobs int64     `json:"activeJobs"`
+	Generation int64     `json:"generation"`
+	InFlight   int64     `json:"inFlight"`
+	ObservedAt time.Time `json:"observedAt"`
+	QueueDepth int64     `json:"queueDepth"`
+	Requests   int64     `json:"requests"`
+}
+
 // AgentRegistration defines model for AgentRegistration.
 type AgentRegistration struct {
 	ClusterID string `json:"clusterID"`
 	Version   string `json:"version"`
 }
+
+// Allocation defines model for Allocation.
+type Allocation struct {
+	CpuMilli  int `json:"cpuMilli"`
+	MemoryMi  int `json:"memoryMi"`
+	StorageMi int `json:"storageMi"`
+}
+
+// AllocationRates Integer millionths of a US dollar per unit-hour. Cluster and node rates are shared per occupied cluster.
+type AllocationRates struct {
+	ClusterMicrosPerHour    int64 `json:"clusterMicrosPerHour"`
+	CpuMicrosPerCoreHour    int64 `json:"cpuMicrosPerCoreHour"`
+	MemoryMicrosPerGiBHour  int64 `json:"memoryMicrosPerGiBHour"`
+	NodeMicrosPerHour       int64 `json:"nodeMicrosPerHour"`
+	StorageMicrosPerGiBHour int64 `json:"storageMicrosPerGiBHour"`
+}
+
+// Budget defines model for Budget.
+type Budget = usage.Budget
 
 // BuildResult defines model for BuildResult.
 type BuildResult struct {
@@ -262,21 +334,26 @@ type Enrollment struct {
 
 // Environment defines model for Environment.
 type Environment struct {
-	ClusterID    string                  `json:"clusterID"`
-	CreatedAt    time.Time               `json:"createdAt"`
-	DesiredState EnvironmentDesiredState `json:"desiredState"`
-	ExpiresAt    time.Time               `json:"expiresAt"`
-	Generation   int64                   `json:"generation"`
-	Id           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	Phase        string                  `json:"phase"`
-	RepositoryID string                  `json:"repositoryID"`
-	ResetNonce   int64                   `json:"resetNonce"`
-	Spec         JSON                    `json:"spec"`
-	Status       JSON                    `json:"status"`
-	TenantID     string                  `json:"tenantID"`
-	UpdatedAt    time.Time               `json:"updatedAt"`
-	Version      int64                   `json:"version"`
+	ActivityObservedAt *time.Time              `json:"activityObservedAt,omitempty"`
+	ClusterID          string                  `json:"clusterID"`
+	CreatedAt          time.Time               `json:"createdAt"`
+	DesiredState       EnvironmentDesiredState `json:"desiredState"`
+	ExpiresAt          time.Time               `json:"expiresAt"`
+	Generation         int64                   `json:"generation"`
+	Id                 string                  `json:"id"`
+	IdleSince          *time.Time              `json:"idleSince,omitempty"`
+	Name               string                  `json:"name"`
+	Phase              string                  `json:"phase"`
+	RepositoryID       string                  `json:"repositoryID"`
+	ResetNonce         int64                   `json:"resetNonce"`
+
+	// SleepAfterSeconds Zero disables idle sleep.
+	SleepAfterSeconds *int64    `json:"sleepAfterSeconds,omitempty"`
+	Spec              JSON      `json:"spec"`
+	Status            JSON      `json:"status"`
+	TenantID          string    `json:"tenantID"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+	Version           int64     `json:"version"`
 }
 
 // EnvironmentDesiredState defines model for Environment.DesiredState.
@@ -439,6 +516,14 @@ type StatusUpdate struct {
 // StatusUpdatePhase defines model for StatusUpdate.Phase.
 type StatusUpdatePhase string
 
+// TenantQuota defines model for TenantQuota.
+type TenantQuota struct {
+	MaxCpuMilli     int `json:"maxCpuMilli"`
+	MaxEnvironments int `json:"maxEnvironments"`
+	MaxMemoryMi     int `json:"maxMemoryMi"`
+	MaxStorageMi    int `json:"maxStorageMi"`
+}
+
 // TokenPair defines model for TokenPair.
 type TokenPair struct {
 	AccessExpiresAt  time.Time `json:"accessExpiresAt"`
@@ -446,6 +531,51 @@ type TokenPair struct {
 	ClusterID        string    `json:"clusterID"`
 	RefreshExpiresAt time.Time `json:"refreshExpiresAt"`
 	RefreshToken     string    `json:"refreshToken"`
+}
+
+// UsageLine defines model for UsageLine.
+type UsageLine struct {
+	Allocation      Allocation     `json:"allocation"`
+	ClusterID       string         `json:"clusterID"`
+	ClusterUSD      float64        `json:"clusterUSD"`
+	ComputeUSD      float64        `json:"computeUSD"`
+	CpuCoreHours    float64        `json:"cpuCoreHours"`
+	EnvironmentID   string         `json:"environmentID"`
+	EstimatedUSD    float64        `json:"estimatedUSD"`
+	HourlyUSD       float64        `json:"hourlyUSD"`
+	MemoryGiBHours  float64        `json:"memoryGiBHours"`
+	NodesUSD        float64        `json:"nodesUSD"`
+	PullRequest     int64          `json:"pullRequest"`
+	Repository      string         `json:"repository"`
+	RepositoryID    string         `json:"repositoryID"`
+	RunningHours    float64        `json:"runningHours"`
+	SleepingHours   float64        `json:"sleepingHours"`
+	State           UsageLineState `json:"state"`
+	StorageGiBHours float64        `json:"storageGiBHours"`
+	StorageUSD      float64        `json:"storageUSD"`
+	UnknownHours    float64        `json:"unknownHours"`
+}
+
+// UsageLineState defines model for UsageLine.State.
+type UsageLineState string
+
+// UsageReport defines model for UsageReport.
+type UsageReport = usage.Report
+
+// UsageTotals defines model for UsageTotals.
+type UsageTotals struct {
+	ClusterUSD      float64 `json:"clusterUSD"`
+	ComputeUSD      float64 `json:"computeUSD"`
+	CpuCoreHours    float64 `json:"cpuCoreHours"`
+	EstimatedUSD    float64 `json:"estimatedUSD"`
+	HourlyUSD       float64 `json:"hourlyUSD"`
+	MemoryGiBHours  float64 `json:"memoryGiBHours"`
+	NodesUSD        float64 `json:"nodesUSD"`
+	RunningHours    float64 `json:"runningHours"`
+	SleepingHours   float64 `json:"sleepingHours"`
+	StorageGiBHours float64 `json:"storageGiBHours"`
+	StorageUSD      float64 `json:"storageUSD"`
+	UnknownHours    float64 `json:"unknownHours"`
 }
 
 // After defines model for After.
@@ -515,6 +645,14 @@ type StreamTimelineParams struct {
 // GithubWebhookJSONBody defines parameters for GithubWebhook.
 type GithubWebhookJSONBody map[string]interface{}
 
+// GetUsageParams defines parameters for GetUsage.
+type GetUsageParams struct {
+	Month *string `form:"month,omitempty" json:"month,omitempty"`
+}
+
+// PushActivityJSONRequestBody defines body for PushActivity for application/json ContentType.
+type PushActivityJSONRequestBody = ActivityReport
+
 // PushStatusJSONRequestBody defines body for PushStatus for application/json ContentType.
 type PushStatusJSONRequestBody = StatusUpdate
 
@@ -526,6 +664,9 @@ type CompleteLogsJSONRequestBody = LogResult
 
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentRegistration
+
+// SetBudgetJSONRequestBody defines body for SetBudget for application/json ContentType.
+type SetBudgetJSONRequestBody = Budget
 
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = ClusterInput
@@ -631,6 +772,18 @@ type ClientInterface interface {
 	// PullDesired performs a GET /v1/agent/desired (the `PullDesired` operationId) request.
 	PullDesired(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PushActivityWithBody performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	PushActivityWithBody(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PushActivity performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+	// Takes a body of the `application/json` content type.
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	PushActivity(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// PushStatusWithBody performs a POST /v1/agent/environments/{environmentID}/status (the `PushStatus` operationId) request,
 	// with any type of body and a specified content type.
 	PushStatusWithBody(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -674,6 +827,21 @@ type ClientInterface interface {
 	//
 	// Exchange a single-use enrollment bearer token for a cluster-bound token pair.
 	RegisterAgent(ctx context.Context, params *RegisterAgentParams, body RegisterAgentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetBudget performs a GET /v1/budget (the `GetBudget` operationId) request.
+	GetBudget(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetBudgetWithBody performs a PUT /v1/budget (the `SetBudget` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+	SetBudgetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetBudget performs a PUT /v1/budget (the `SetBudget` operationId) request.
+	// Takes a body of the `application/json` content type.
+	//
+	// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+	SetBudget(ctx context.Context, body SetBudgetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListClusters performs a GET /v1/clusters (the `ListClusters` operationId) request.
 	ListClusters(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -774,6 +942,11 @@ type ClientInterface interface {
 	// SetPolicy performs a PUT /v1/policy (the `SetPolicy` operationId) request.
 	// Takes a body of the `application/json` content type.
 	SetPolicy(ctx context.Context, body SetPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetUsage performs a GET /v1/usage (the `GetUsage` operationId) request.
+	//
+	// Estimated tenant allocation costs in USD using the current rate card. Defaults to this UTC month. Projection holds each active reservation through expiry and overdue allocations through month end.
+	GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // Health performs a GET /healthz (the `Health` operationId) request.
@@ -805,6 +978,38 @@ func (c *Client) Ready(ctx context.Context, reqEditors ...RequestEditorFn) (*htt
 // PullDesired performs a GET /v1/agent/desired (the `PullDesired` operationId) request.
 func (c *Client) PullDesired(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPullDesiredRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PushActivityWithBody performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+// with any type of body and a specified content type.
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+func (c *Client) PushActivityWithBody(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPushActivityRequestWithBody(c.Server, environmentID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PushActivity performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+// Takes a body of the `application/json` content type.
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+func (c *Client) PushActivity(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPushActivityRequest(c.Server, environmentID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -949,6 +1154,51 @@ func (c *Client) RegisterAgentWithBody(ctx context.Context, params *RegisterAgen
 // Exchange a single-use enrollment bearer token for a cluster-bound token pair.
 func (c *Client) RegisterAgent(ctx context.Context, params *RegisterAgentParams, body RegisterAgentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRegisterAgentRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetBudget performs a GET /v1/budget (the `GetBudget` operationId) request.
+func (c *Client) GetBudget(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetBudgetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetBudgetWithBody performs a PUT /v1/budget (the `SetBudget` operationId) request,
+// with any type of body and a specified content type.
+//
+// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+func (c *Client) SetBudgetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetBudgetRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetBudget performs a PUT /v1/budget (the `SetBudget` operationId) request.
+// Takes a body of the `application/json` content type.
+//
+// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+func (c *Client) SetBudget(ctx context.Context, body SetBudgetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetBudgetRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1299,6 +1549,21 @@ func (c *Client) SetPolicy(ctx context.Context, body SetPolicyJSONRequestBody, r
 	return c.Client.Do(req)
 }
 
+// GetUsage performs a GET /v1/usage (the `GetUsage` operationId) request.
+//
+// Estimated tenant allocation costs in USD using the current rate card. Defaults to this UTC month. Projection holds each active reservation through expiry and overdue allocations through month end.
+func (c *Client) GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetUsageRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // NewHealthRequest constructs an http.Request for the Health method
 func NewHealthRequest(server string) (*http.Request, error) {
 	var err error
@@ -1376,6 +1641,53 @@ func NewPullDesiredRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewPushActivityRequest calls the generic PushActivity builder with application/json body
+func NewPushActivityRequest(server string, environmentID EnvironmentID, body PushActivityJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPushActivityRequestWithBody(server, environmentID, "application/json", bodyReader)
+}
+
+// NewPushActivityRequestWithBody constructs an http.Request for the PushActivity method, with any body, and a specified content type
+func NewPushActivityRequestWithBody(server string, environmentID EnvironmentID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "environmentID", environmentID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/agent/environments/%s/activity", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -1630,6 +1942,73 @@ func NewRegisterAgentRequestWithBody(server string, params *RegisterAgentParams,
 		req.Header.Set("Idempotency-Key", headerParam0)
 
 	}
+
+	return req, nil
+}
+
+// NewGetBudgetRequest constructs an http.Request for the GetBudget method
+func NewGetBudgetRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/budget")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetBudgetRequest calls the generic SetBudget builder with application/json body
+func NewSetBudgetRequest(server string, body SetBudgetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetBudgetRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetBudgetRequestWithBody constructs an http.Request for the SetBudget method, with any body, and a specified content type
+func NewSetBudgetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/budget")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -2420,6 +2799,60 @@ func NewSetPolicyRequestWithBody(server string, contentType string, body io.Read
 	return req, nil
 }
 
+// NewGetUsageRequest constructs an http.Request for the GetUsage method
+func NewGetUsageRequest(server string, params *GetUsageParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/usage")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Month != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "month", *params.Month, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -2479,6 +2912,20 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	PullDesiredWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*PullDesiredResponse, error)
 
+	// PushActivityWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	PushActivityWithBodyWithResponse(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PushActivityResponse, error)
+
+	// PushActivityWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+	PushActivityWithResponse(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*PushActivityResponse, error)
+
 	// PushStatusWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/status (the `PushStatus` operationId) request,
 	// with any type of body and a specified content type.
 	//
@@ -2534,6 +2981,25 @@ type ClientWithResponsesInterface interface {
 	//
 	// Exchange a single-use enrollment bearer token for a cluster-bound token pair.
 	RegisterAgentWithResponse(ctx context.Context, params *RegisterAgentParams, body RegisterAgentJSONRequestBody, reqEditors ...RequestEditorFn) (*RegisterAgentResponse, error)
+
+	// GetBudgetWithResponse performs a GET /v1/budget (the `GetBudget` operationId) request.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	GetBudgetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetBudgetResponse, error)
+
+	// SetBudgetWithBodyWithResponse performs a PUT /v1/budget (the `SetBudget` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	SetBudgetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBudgetResponse, error)
+
+	// SetBudgetWithResponse performs a PUT /v1/budget (the `SetBudget` operationId) request.
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+	SetBudgetWithResponse(ctx context.Context, body SetBudgetJSONRequestBody, reqEditors ...RequestEditorFn) (*SetBudgetResponse, error)
 
 	// ListClustersWithResponse performs a GET /v1/clusters (the `ListClusters` operationId) request.
 	//
@@ -2668,6 +3134,13 @@ type ClientWithResponsesInterface interface {
 	// SetPolicyWithResponse performs a PUT /v1/policy (the `SetPolicy` operationId) request.
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	SetPolicyWithResponse(ctx context.Context, body SetPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetPolicyResponse, error)
+
+	// GetUsageWithResponse performs a GET /v1/usage (the `GetUsage` operationId) request.
+	//
+	// Estimated tenant allocation costs in USD using the current rate card. Defaults to this UTC month. Projection holds each active reservation through expiry and overdue allocations through month end.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	GetUsageWithResponse(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*GetUsageResponse, error)
 }
 
 type HealthResponse struct {
@@ -2787,6 +3260,54 @@ func (r PullDesiredResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r PullDesiredResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PushActivityResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r PushActivityResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r PushActivityResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r PushActivityResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PushActivityResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PushActivityResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PushActivityResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -3068,6 +3589,109 @@ func (r RegisterAgentResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r RegisterAgentResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetBudgetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Budget
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetBudgetResponse) GetJSON200() *Budget {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetBudgetResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetBudgetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetBudgetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetBudgetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetBudgetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetBudgetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Budget
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetBudgetResponse) GetJSON200() *Budget {
+	return r.JSON200
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SetBudgetResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r SetBudgetResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetBudgetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetBudgetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetBudgetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetBudgetResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -3862,6 +4486,54 @@ func (r SetPolicyResponse) ContentType() string {
 	return ""
 }
 
+type GetUsageResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UsageReport
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetUsageResponse) GetJSON200() *UsageReport {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetUsageResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetUsageResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetUsageResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetUsageResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetUsageResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // HealthWithResponse performs a GET /healthz (the `Health` operationId) request.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -3893,6 +4565,32 @@ func (c *ClientWithResponses) PullDesiredWithResponse(ctx context.Context, reqEd
 		return nil, err
 	}
 	return ParsePullDesiredResponse(rsp)
+}
+
+// PushActivityWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request,
+// with any type of body and a specified content type.
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) PushActivityWithBodyWithResponse(ctx context.Context, environmentID EnvironmentID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PushActivityResponse, error) {
+	rsp, err := c.PushActivityWithBody(ctx, environmentID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePushActivityResponse(rsp)
+}
+
+// PushActivityWithResponse performs a POST /v1/agent/environments/{environmentID}/activity (the `PushActivity` operationId) request.
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Authenticated cluster agent only. Each signal covers the full 60 seconds ending at observedAt. Gaps or missing signals never count as inactivity.
+func (c *ClientWithResponses) PushActivityWithResponse(ctx context.Context, environmentID EnvironmentID, body PushActivityJSONRequestBody, reqEditors ...RequestEditorFn) (*PushActivityResponse, error) {
+	rsp, err := c.PushActivity(ctx, environmentID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePushActivityResponse(rsp)
 }
 
 // PushStatusWithBodyWithResponse performs a POST /v1/agent/environments/{environmentID}/status (the `PushStatus` operationId) request,
@@ -4009,6 +4707,43 @@ func (c *ClientWithResponses) RegisterAgentWithResponse(ctx context.Context, par
 		return nil, err
 	}
 	return ParseRegisterAgentResponse(rsp)
+}
+
+// GetBudgetWithResponse performs a GET /v1/budget (the `GetBudget` operationId) request.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) GetBudgetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetBudgetResponse, error) {
+	rsp, err := c.GetBudget(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetBudgetResponse(rsp)
+}
+
+// SetBudgetWithBodyWithResponse performs a PUT /v1/budget (the `SetBudget` operationId) request,
+// with any type of body and a specified content type.
+//
+// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) SetBudgetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBudgetResponse, error) {
+	rsp, err := c.SetBudgetWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetBudgetResponse(rsp)
+}
+
+// SetBudgetWithResponse performs a PUT /v1/budget (the `SetBudget` operationId) request.
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Administrator only. Replace the entire schedule and quotas using the version returned by GET. Observe records alerts. Enforce also rejects new reservations above the cap.
+func (c *ClientWithResponses) SetBudgetWithResponse(ctx context.Context, body SetBudgetJSONRequestBody, reqEditors ...RequestEditorFn) (*SetBudgetResponse, error) {
+	rsp, err := c.SetBudget(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetBudgetResponse(rsp)
 }
 
 // ListClustersWithResponse performs a GET /v1/clusters (the `ListClusters` operationId) request.
@@ -4289,6 +5024,19 @@ func (c *ClientWithResponses) SetPolicyWithResponse(ctx context.Context, body Se
 	return ParseSetPolicyResponse(rsp)
 }
 
+// GetUsageWithResponse performs a GET /v1/usage (the `GetUsage` operationId) request.
+//
+// Estimated tenant allocation costs in USD using the current rate card. Defaults to this UTC month. Projection holds each active reservation through expiry and overdue allocations through month end.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) GetUsageWithResponse(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*GetUsageResponse, error) {
+	rsp, err := c.GetUsage(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetUsageResponse(rsp)
+}
+
 // ParseHealthResponse parses an HTTP response from a HealthWithResponse call
 func ParseHealthResponse(rsp *http.Response) (*HealthResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -4354,6 +5102,42 @@ func ParsePullDesiredResponse(rsp *http.Response) (*PullDesiredResponse, error) 
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePushActivityResponse parses an HTTP response from a PushActivityWithResponse call
+func ParsePushActivityResponse(rsp *http.Response) (*PushActivityResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PushActivityResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
@@ -4551,6 +5335,79 @@ func ParseRegisterAgentResponse(rsp *http.Response) (*RegisterAgentResponse, err
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetBudgetResponse parses an HTTP response from a GetBudgetWithResponse call
+func ParseGetBudgetResponse(rsp *http.Response) (*GetBudgetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetBudgetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Budget
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetBudgetResponse parses an HTTP response from a SetBudgetWithResponse call
+func ParseSetBudgetResponse(rsp *http.Response) (*SetBudgetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetBudgetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Budget
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
@@ -5106,6 +5963,39 @@ func ParseSetPolicyResponse(rsp *http.Response) (*SetPolicyResponse, error) {
 	return response, nil
 }
 
+// ParseGetUsageResponse parses an HTTP response from a GetUsageWithResponse call
+func ParseGetUsageResponse(rsp *http.Response) (*GetUsageResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetUsageResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UsageReport
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 
@@ -5117,6 +6007,9 @@ type ServerInterface interface {
 
 	// (GET /v1/agent/desired)
 	PullDesired(w http.ResponseWriter, r *http.Request)
+
+	// (POST /v1/agent/environments/{environmentID}/activity)
+	PushActivity(w http.ResponseWriter, r *http.Request, environmentID EnvironmentID)
 
 	// (POST /v1/agent/environments/{environmentID}/status)
 	PushStatus(w http.ResponseWriter, r *http.Request, environmentID EnvironmentID)
@@ -5135,6 +6028,12 @@ type ServerInterface interface {
 
 	// (POST /v1/agent/register)
 	RegisterAgent(w http.ResponseWriter, r *http.Request, params RegisterAgentParams)
+
+	// (GET /v1/budget)
+	GetBudget(w http.ResponseWriter, r *http.Request)
+
+	// (PUT /v1/budget)
+	SetBudget(w http.ResponseWriter, r *http.Request)
 
 	// (GET /v1/clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
@@ -5186,6 +6085,9 @@ type ServerInterface interface {
 
 	// (PUT /v1/policy)
 	SetPolicy(w http.ResponseWriter, r *http.Request)
+
+	// (GET /v1/usage)
+	GetUsage(w http.ResponseWriter, r *http.Request, params GetUsageParams)
 }
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
@@ -5204,6 +6106,11 @@ func (_ Unimplemented) Ready(w http.ResponseWriter, r *http.Request) {
 
 // (GET /v1/agent/desired)
 func (_ Unimplemented) PullDesired(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (POST /v1/agent/environments/{environmentID}/activity)
+func (_ Unimplemented) PushActivity(w http.ResponseWriter, r *http.Request, environmentID EnvironmentID) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5234,6 +6141,16 @@ func (_ Unimplemented) RefreshAgent(w http.ResponseWriter, r *http.Request, para
 
 // (POST /v1/agent/register)
 func (_ Unimplemented) RegisterAgent(w http.ResponseWriter, r *http.Request, params RegisterAgentParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (GET /v1/budget)
+func (_ Unimplemented) GetBudget(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (PUT /v1/budget)
+func (_ Unimplemented) SetBudget(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5322,6 +6239,11 @@ func (_ Unimplemented) SetPolicy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// (GET /v1/usage)
+func (_ Unimplemented) GetUsage(w http.ResponseWriter, r *http.Request, params GetUsageParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ServerInterfaceWrapper converts contexts to parameters.
 type ServerInterfaceWrapper struct {
 	Handler            ServerInterface
@@ -5364,6 +6286,32 @@ func (siw *ServerInterfaceWrapper) PullDesired(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PullDesired(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PushActivity operation middleware
+func (siw *ServerInterfaceWrapper) PushActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "environmentID" -------------
+	var environmentID EnvironmentID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "environmentID", chi.URLParam(r, "environmentID"), &environmentID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "environmentID", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PushActivity(w, r, environmentID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5534,6 +6482,34 @@ func (siw *ServerInterfaceWrapper) RegisterAgent(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RegisterAgent(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBudget operation middleware
+func (siw *ServerInterfaceWrapper) GetBudget(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBudget(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetBudget operation middleware
+func (siw *ServerInterfaceWrapper) SetBudget(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetBudget(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6062,6 +7038,39 @@ func (siw *ServerInterfaceWrapper) SetPolicy(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// GetUsage operation middleware
+func (siw *ServerInterfaceWrapper) GetUsage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetUsageParams
+
+	// ------------- Optional query parameter "month" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "month", r.URL.Query(), &params.Month, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "month"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "month", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetUsage(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -6203,6 +7212,15 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/v1/environments/{environmentID}/timeline", wrapper.StreamTimeline)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/usage", wrapper.GetUsage)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/budget", wrapper.GetBudget)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/v1/budget", wrapper.SetBudget)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/policy", wrapper.GetPolicy)
 	})
 	r.Group(func(r chi.Router) {
@@ -6231,6 +7249,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agent/desired", wrapper.PullDesired)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agent/environments/{environmentID}/activity", wrapper.PushActivity)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/agent/environments/{environmentID}/status", wrapper.PushStatus)
@@ -6262,74 +7283,96 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"44SCls3/CwAA//8=",
+	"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",
+	"0AgecJpR0Eru/wIAAP//",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
