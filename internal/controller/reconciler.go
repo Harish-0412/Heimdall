@@ -536,12 +536,12 @@ func (r *Reconciler) fail(pe *v1alpha1.PreviewEnvironment, key opKey, err error,
 	r.eventf(pe, corev1.EventTypeWarning, "Rejected", string(key.Type), "%s: %s", f.Code, f.Message)
 }
 
-// checkHealth compares a Ready environment with the cluster. Missing or
-// unready workloads mark it Degraded, which the next reconcile repairs by
-// re-applying the same generation (self-healing). It returns the requeue.
+// checkHealth compares stable environments with the cluster. Repair sleeping
+// previews with the original sleep operation, never a deployment or reset.
 func (r *Reconciler) checkHealth(ctx context.Context, pe *v1alpha1.PreviewEnvironment) time.Duration {
 	st := &pe.Status
-	if st.Phase != v1alpha1.PhaseReady || r.Resync <= 0 {
+	sleeping := st.Phase == v1alpha1.PhaseSleeping && pe.Spec.DesiredState == v1alpha1.DesiredSleeping
+	if (!sleeping && st.Phase != v1alpha1.PhaseReady) || r.Resync <= 0 {
 		return 0
 	}
 	spec, _, err := r.Specs.Build(ctx, pe)
@@ -551,6 +551,14 @@ func (r *Reconciler) checkHealth(ctx context.Context, pe *v1alpha1.PreviewEnviro
 	status, err := r.Runner.Operator().Status(ctx, spec)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "health check failed")
+		return r.Resync
+	}
+	if sleeping {
+		if status.Phase != "sleeping" {
+			queuePhase(st, v1alpha1.OperationSleep)
+			r.eventf(pe, corev1.EventTypeWarning, "SleepDrift", "HealthCheck", "rechecking application scale and routes for sleeping generation %d", pe.Spec.Generation)
+			return time.Second
+		}
 		return r.Resync
 	}
 	degraded := status.Phase == "absent"

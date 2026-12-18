@@ -641,3 +641,26 @@ func TestNarrowPRFitsTightenedPolicyEvenWhenBaselineExceedsIt(t *testing.T) {
 }
 
 var _ http.Handler = (&Service{}).BuildHandler()
+
+func TestPowerPresentationOnlyPublishesUsableActionsAndLinks(t *testing.T) {
+	e := domain.Environment{BuildState: "ready", DesiredState: "Sleeping", Phase: "Sleeping", Commit: testHead,
+		Generation: 3, ResetNonce: 1, Status: json.RawMessage(`{"urls":[{"service":"web","url":"https://paused.preview.test"}]}`)}
+	check := func(conclusion, action string) {
+		t.Helper()
+		body, update := Presentation(domain.Repository{}, e)
+		if update.DetailsURL != "" || strings.Contains(body, "paused.preview.test") ||
+			strings.Contains(body, "/heimdall retry") || strings.Contains(body, "/heimdall reset") ||
+			strings.Contains(body, "Reset #") || !strings.Contains(body, action) ||
+			update.Conclusion != conclusion || update.Output.Summary != body {
+			t.Fatalf("unsafe power presentation: %+v", update)
+		}
+	}
+	check("neutral", "/heimdall wake")
+	e.Phase = "Suspending"
+	check("", "Wait for sleep")
+	e.DesiredState, e.Phase, e.Generation = "Running", "Waking", 4
+	e.Spec = json.RawMessage(`{"deploymentGeneration":1,"resume":true}`)
+	check("", "Restoring application replicas")
+	e.Phase = "Failed"
+	check("failure", "/heimdall wake")
+}

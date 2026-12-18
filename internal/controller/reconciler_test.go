@@ -457,3 +457,32 @@ func TestFailureIsDiagnosed(t *testing.T) {
 		t.Errorf("diagnoses outlived the failure: %+v", pe.Status.Diagnoses)
 	}
 }
+
+func TestSleepDriftReconcilesWithoutApplyOrReset(t *testing.T) {
+	s := &script{}
+	s.status = func(engine.Spec) (*engine.Status, error) {
+		phase := "ready"
+		switch s.count("sleep") {
+		case 0:
+		case 1:
+			phase = "degraded"
+		default:
+			phase = "sleeping"
+		}
+		return &engine.Status{Result: engine.Result{Phase: phase}}, nil
+	}
+	h := newHarness(t, s)
+	h.create(h.environment("pr7"))
+	h.eventually("pr7", "ready", wait, ready)
+	h.update("pr7", func(pe *v1alpha1.PreviewEnvironment) {
+		pe.Spec.DesiredState = v1alpha1.DesiredSleeping
+		pe.Spec.Generation, pe.Spec.DeploymentGeneration = 2, 1
+	})
+	h.eventually("pr7", "repaired sleeping preview", wait, func(pe *v1alpha1.PreviewEnvironment) bool {
+		return pe.Status.Phase == v1alpha1.PhaseSleeping && pe.Status.DeployedGeneration == 2 &&
+			len(pe.Status.URLs) == 0 && s.count("sleep") == 2
+	})
+	if s.count("apply") != 1 || s.count("reset") != 0 || s.count("wake") != 0 {
+		t.Fatal("sleep repair ran the wrong operation")
+	}
+}

@@ -286,10 +286,28 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 			fmt.Fprintf(&b, "- Diagnosis: `%s`. See the environment timeline for its redacted details.\n", d.Code)
 		}
 	}
-	if e.DesiredState == "Sleeping" {
-		b.WriteString("Managed data stays online and continues to incur costs. Use `/heimdall wake` to resume the app before expiry.\n")
+	switch {
+	case e.DesiredState == "Sleeping":
+		b.WriteString("Managed data stays online and continues to incur costs. ")
+		if e.Phase == "Suspending" {
+			b.WriteString("Wait for sleep to finish before waking this preview.\n")
+		} else {
+			b.WriteString("Use `/heimdall wake` to resume the app before expiry.\n")
+		}
+	case e.Phase == "Waking":
+		b.WriteString("Restoring application replicas. Links return after readiness checks.\n")
+	case e.DesiredState == "Running" && e.Phase == "Failed" && e.ResetSpec().Resume:
+		b.WriteString("Resolve the wake failure and use `/heimdall wake` again. The same deployment and data will be used.\n")
+	case e.DesiredState == "Running" && e.BuildState == "ready":
+		if e.Phase == "Ready" {
+			b.WriteString("Maintainers can pause the app with `/heimdall sleep`.\n")
+		}
+		b.WriteString("Deployment commands include `/heimdall reset`, `/heimdall scenario NAME` and `/heimdall retry`.\n")
 	}
-	fmt.Fprintf(&b, "\nExpires: %s\n\nCommands for maintainers: `/heimdall sleep`, `/heimdall wake`, `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, `/heimdall delete`.\n", e.ExpiresAt.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "\nExpires: %s\n", e.ExpiresAt.UTC().Format(time.RFC3339))
+	if e.DesiredState != "Destroyed" {
+		b.WriteString("Maintainers can use `/heimdall extend 2h` or `/heimdall delete`.\n")
+	}
 	u := githubapp.CheckUpdate{Name: "Heimdall Preview", HeadSHA: e.Commit, ExternalID: checkExternal(e), DetailsURL: detailsURL, Status: "in_progress"}
 	u.Output.Title = "Heimdall Preview: " + state
 	u.Output.Summary = b.String()

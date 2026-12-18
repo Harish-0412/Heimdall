@@ -203,6 +203,11 @@ func (f *fakeOperator) Status(_ context.Context, spec engine.Spec) (*engine.Stat
 	if f.s.status != nil {
 		return f.s.status(spec)
 	}
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if n := len(f.s.calls); n > 0 && f.s.calls[n-1].op == "sleep" {
+		return &engine.Status{Result: engine.Result{Phase: "sleeping"}}, nil
+	}
 	return &engine.Status{Result: engine.Result{Phase: "ready"}}, nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/controlapi/gen"
 	"github.com/heimdall-dev/heimdall/internal/controlclient"
 	"github.com/heimdall-dev/heimdall/internal/domain"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // This separate, leader-only loop cannot block desired-state pulls or status
@@ -25,6 +26,22 @@ type activityReporter struct {
 	control         *controlclient.Client
 	records         func() map[string]gen.Environment
 	log             logr.Logger
+	windows         *prometheus.CounterVec
+}
+
+func activityWindows(reg prometheus.Registerer) *prometheus.CounterVec {
+	windows := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "heimdall_agent_activity_windows_total",
+		Help: "Activity window outcomes per eligible preview. Labels do not identify individual previews.",
+	}, []string{"result"})
+	reg.MustRegister(windows)
+	return windows
+}
+
+func (a *activityReporter) count(result string, n int) {
+	if a.windows != nil {
+		a.windows.WithLabelValues(result).Add(float64(n))
+	}
 }
 
 func (*activityReporter) NeedLeaderElection() bool { return true }
@@ -132,6 +149,7 @@ func (a *activityReporter) report(ctx context.Context) error {
 	}
 	series, err := a.query(ctx)
 	if err != nil {
+		a.count("source_error", len(eligible))
 		return err
 	}
 	grouped := map[string][]activitySeries{}
@@ -145,11 +163,19 @@ func (a *activityReporter) report(ctx context.Context) error {
 	var failures []error
 	for id, e := range eligible {
 		in, ok := activitySample(e, grouped[id], time.Now())
-		if !ok || e.ActivityObservedAt != nil && !in.ObservedAt.After(*e.ActivityObservedAt) {
+		if !ok {
+			a.count("incomplete", 1)
+			continue
+		}
+		if e.ActivityObservedAt != nil && !in.ObservedAt.After(*e.ActivityObservedAt) {
+			a.count("unchanged", 1)
 			continue
 		}
 		if err := a.control.Do(ctx, http.MethodPost, "/v1/agent/environments/"+url.PathEscape(e.Id)+"/activity", in, nil); err != nil {
+			a.count("delivery_error", 1)
 			failures = append(failures, err)
+		} else {
+			a.count("reported", 1)
 		}
 	}
 	return errors.Join(failures...)

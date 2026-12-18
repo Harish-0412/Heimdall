@@ -153,7 +153,10 @@ func Run(ctx context.Context, rc *rest.Config, o Options) error {
 			return err
 		}
 		if p.ActivityPrometheusURL != "" {
-			reporter := &activityReporter{origin: p.ActivityPrometheusURL, cluster: p.ClusterID, control: control, records: api.Records, log: o.Log.WithName("activity")}
+			reporter := &activityReporter{
+				origin: p.ActivityPrometheusURL, cluster: p.ClusterID, control: control,
+				records: api.Records, log: o.Log.WithName("activity"), windows: activityWindows(metrics.Registry),
+			}
 			if err := mgr.Add(reporter); err != nil {
 				return err
 			}

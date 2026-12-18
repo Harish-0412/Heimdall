@@ -139,3 +139,41 @@ func TestPowerRecoveryAndFences(t *testing.T) {
 		t.Fatalf("changed newer workload %v %v", err, c.mutations)
 	}
 }
+
+func TestSleepingStatusDetectsReplicaAndRouteDrift(t *testing.T) {
+	c, spec, ns := deployedShop(t)
+	engine := New(c, time.Minute, nil)
+	ctx := t.Context()
+	routeKey := keyFor(httpRoutes, ns, "web")
+	appKey := keyFor(deployments, ns, "web")
+	route, app := c.objects[routeKey].DeepCopy(), c.objects[appKey].DeepCopy()
+	if route == nil || app == nil {
+		t.Fatal("missing deployed storefront")
+	}
+	sleep := func() {
+		t.Helper()
+		if _, err := engine.SetSleeping(ctx, spec, 4, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(phase string) {
+		t.Helper()
+		st, err := engine.Status(ctx, spec)
+		if err != nil || st.Phase != phase || len(st.URLs) != 0 {
+			t.Fatalf("expected %s with no URLs: %+v %v", phase, st, err)
+		}
+	}
+	sleep()
+	check("sleeping")
+	c.objects[appKey] = app
+	check("degraded")
+	sleep()
+	check("sleeping")
+	c.objects[routeKey] = route
+	check("degraded")
+	sleep()
+	check("sleeping")
+	if c.objects[routeKey] != nil || number(c.objects[appKey], "spec", "replicas") != 0 {
+		t.Fatal("repair failed")
+	}
+}

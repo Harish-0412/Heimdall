@@ -13,6 +13,7 @@ import (
 
 	"github.com/heimdall-dev/heimdall/internal/controlapi/gen"
 	"github.com/heimdall-dev/heimdall/internal/controlclient"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func activityFixture(now time.Time) []activitySeries {
@@ -75,7 +76,8 @@ func TestOutboundActivityNeverSharesCredentialsWithPrometheus(t *testing.T) {
 	}
 	seconds := int64(600)
 	env := gen.Environment{Id: "env-7", ClusterID: "cluster", Phase: "Ready", DesiredState: "Running", Generation: 7, SleepAfterSeconds: &seconds}
-	a := activityReporter{origin: metrics.URL, cluster: "cluster", control: control, records: func() map[string]gen.Environment { return map[string]gen.Environment{"env-7": env} }}
+	reg := prometheus.NewRegistry()
+	a := activityReporter{origin: metrics.URL, cluster: "cluster", control: control, windows: activityWindows(reg), records: func() map[string]gen.Environment { return map[string]gen.Environment{"env-7": env} }}
 	if err = a.report(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +87,28 @@ func TestOutboundActivityNeverSharesCredentialsWithPrometheus(t *testing.T) {
 	}
 	if sent.Load() != 1 {
 		t.Fatalf("got %d activity calls", sent.Load())
+	}
+	env.Generation++
+	if err = a.report(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	metrics.Close()
+	if err = a.report(t.Context()); err == nil {
+		t.Fatal("expected a source failure")
+	}
+	families, err := reg.Gather()
+	if err != nil || len(families) != 1 || families[0].GetName() != "heimdall_agent_activity_windows_total" {
+		t.Fatal("missing activity metrics", err)
+	}
+	want := map[string]bool{"reported": true, "unchanged": true, "incomplete": true, "source_error": true}
+	for _, sample := range families[0].Metric {
+		if len(sample.Label) != 1 || sample.Label[0].GetName() != "result" || !want[sample.Label[0].GetValue()] || sample.Counter.GetValue() != 1 {
+			t.Fatalf("unexpected activity metric %v", sample)
+		}
+		delete(want, sample.Label[0].GetValue())
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing outcomes %v", want)
 	}
 }
 func TestActivityURLIsOnlyAnOperatorOrigin(t *testing.T) {

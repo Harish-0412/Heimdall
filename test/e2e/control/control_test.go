@@ -626,6 +626,26 @@ func (e *live) verifyPower(env gen.Environment, namespace string) {
 	if len(bytes.TrimSpace(routes)) > 0 {
 		e.t.Fatalf("sleeping routes: %s", routes)
 	}
+	// Simulate a manual scale outside the agent. Periodic reconciliation
+	// must repair the original intent without waking the preview.
+	e.command("kubectl", "--context", e.context, "-n", namespace, "scale", "deployment/web", "--replicas=1")
+	e.eventually("sleep repairs an external scale change", 2*time.Minute, func() bool {
+		var app appsv1.Deployment
+		e.must(e.k.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "web"}, &app))
+		if app.Spec.Replicas == nil || *app.Spec.Replicas != 0 {
+			return false
+		}
+		current := e.read(env.Id)
+		if current.Version <= asleep.Version || current.Generation != asleep.Generation || current.Phase != "Sleeping" {
+			return false
+		}
+		asleep = current
+		return true
+	})
+	if !reflect.DeepEqual(before, identities(true)) {
+		e.t.Fatal("sleep repair disturbed retained data pods")
+	}
+	e.t.Log("sleep reconciled an external scale change without a new generation")
 	retained := e.reservation(env.Id)
 	if retained.State != usage.Sleeping || retained.Allocation.CPUMilli <= 0 || retained.Allocation.CPUMilli >= running.Allocation.CPUMilli ||
 		retained.Allocation.MemoryMi >= running.Allocation.MemoryMi || retained.Allocation.StorageMi == 0 || retained.Allocation.StorageMi != running.Allocation.StorageMi {
