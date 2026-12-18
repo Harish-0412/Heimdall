@@ -1,0 +1,5 @@
+apiVersion: v2
+name: heimdall-preview-gateway
+description: GitHub reviewer authorization for Heimdall preview routes
+type: application
+version: 0.1.0

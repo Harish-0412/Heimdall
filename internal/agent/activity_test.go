@@ -113,7 +113,8 @@ func TestOutboundActivityNeverSharesCredentialsWithPrometheus(t *testing.T) {
 }
 func TestActivityURLIsOnlyAnOperatorOrigin(t *testing.T) {
 	for _, origin := range []string{"https://metrics.example.org", "http://untrusted.test", "https://user:password@foo.test", "https://foo.test/path", "https://foo.test?token=x"} {
-		doc := minimalConfig + fmt.Sprintf("source:\n  type: api\n  controlPlane: {url: 'https://api.example.org', clusterID: cluster, authSecret: agent, activityPrometheusURL: '%s'}\n", origin)
+		doc := "platform: {baseDomain: preview.example.com, gateway: {namespace: internal, name: previews, sectionName: http}}\n" +
+			fmt.Sprintf("source:\n  type: api\n  controlPlane: {url: 'https://api.example.org', clusterID: cluster, authSecret: agent, privatePreviewGateway: true, activityPrometheusURL: '%s'}\n", origin)
 		_, err := ParseConfig([]byte(doc))
 		if (err == nil) != (origin == "https://metrics.example.org") {
 			t.Fatalf("unexpected validation %q: %v", origin, err)

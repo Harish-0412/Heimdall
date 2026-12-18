@@ -36,7 +36,7 @@
         "controlPlane": {"type":"object","additionalProperties":false,"properties":{
           "url":{"type":"string"},"clusterID":{"type":"string"},"authSecret":{"type":"string","pattern":"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
           "allowLocalHTTP":{"type":"boolean"},"registryPlainHTTP":{"type":"boolean"},"dockerConfig":{"type":"string"},
-          "activityPrometheusURL":{"type":"string","maxLength":2048}
+          "activityPrometheusURL":{"type":"string","maxLength":2048},"privatePreviewGateway":{"type":"boolean"}
         },"required":["url","clusterID","authSecret"]},
         "configMap": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$", "maxLength": 253},
         "key": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},

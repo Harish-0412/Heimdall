@@ -190,7 +190,9 @@ kubectl create namespace heimdall-system
 kubectl -n heimdall-system create secret generic heimdall-agent-auth --from-file=enrollment=out/control-local/enrollment
 ```
 
-Install the chart with `source.type=api`, `source.controlPlane.clusterID` from
+Set up the [private preview gateway](private-preview-access.md) before
+enrolling a connected cluster outside local development. Install the chart
+with `source.type=api`, `source.controlPlane.clusterID` from
 that response, the exact API origin, a digest-pinned agent image and the target
 cluster's platform settings. Local kind can reach the host API through
 `http://host.docker.internal:8080`; set `allowLocalHTTP=true` explicitly for that
@@ -255,5 +257,6 @@ delivery/audit/deployment history after preview deletion. Monitor API readiness,
 agent heartbeat age, FIFO DLQ depth, and dead inbox/outbox attempts. Redrive only
 after correcting the cause. Expired credentials need a new operator-issued
 token; revoked installations must be disabled in repository registration.
-Production network isolation, gateway authentication, cloud security validation
-and full reliability instrumentation remain the dedicated P7–P10 phases.
+Verify private Gateway enforcement and production network isolation on the
+customer cluster. Cloud security validation and full reliability
+instrumentation remain P9 and P10 work.

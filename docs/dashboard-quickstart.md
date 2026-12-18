@@ -92,7 +92,8 @@ Use the administrator's cluster creation/enrollment steps in
 enrollment token to the pre-created `heimdall-agent-auth` Secret in
 `heimdall-system`.
 
-Install `charts/heimdall-agent` with `source.type=api`, the returned cluster ID,
+Prepare the [private preview gateway](private-preview-access.md) for the live
+cluster. Install `charts/heimdall-agent` with `source.type=api`, the returned cluster ID,
 the exact API origin, digest-pinned image and the platform's base domain,
 Gateway, storage and node-pool settings. The example values are not a deployable
 substitute for your cluster settings. Normal connections require HTTPS; the

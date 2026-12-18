@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -136,6 +137,40 @@ func (c *Client) Permission(ctx context.Context, r RepoRef, login string) (strin
 }
 func CanMaintain(permission string) bool {
 	return permission == "write" || permission == "maintain" || permission == "admin"
+}
+
+// IsReviewer requires an actual collaborator and checks the stable user ID.
+// Public repository visibility alone does not grant access to its previews.
+func (c *Client) IsReviewer(ctx context.Context, r RepoRef, login string, id int64) (bool, error) {
+	base := repoPath(r) + "collaborators/" + url.PathEscape(login)
+	if err := r.Validate(); err != nil {
+		return false, err
+	}
+	token, err := c.token(ctx, r, map[string]string{"metadata": "read"})
+	if err != nil {
+		return false, err
+	}
+	status, err := c.request(ctx, token, "GET", base, nil, nil, false)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || status != http.StatusNoContent {
+		return false, err
+	}
+	var out struct {
+		Permission string `json:"permission"`
+		User       struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	if _, err = c.request(ctx, token, "GET", base+"/permission", nil, &out, false); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return id > 0 && out.User.ID == id && (CanMaintain(out.Permission) ||
+		out.Permission == "read" || out.Permission == "triage"), nil
 }
 func (c *Client) Comment(ctx context.Context, r RepoRef, id int64) (IssueComment, error) {
 	var out IssueComment

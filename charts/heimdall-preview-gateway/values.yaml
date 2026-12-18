@@ -1,0 +1,18 @@
+# Use the same origin in the GitHub App callback and DNS records.
+baseDomain: ""
+authHost: ""
+tlsSecret: ""
+gatewayClass: nginx
+
+agentNamespace: heimdall-system
+internalNamespace: heimdall-gateway
+clusterDomain: cluster.local
+# An existing Secret in this chart's namespace with client-secret, app-key.pem
+# and session-key (32 raw bytes). Create outside source control.
+secretName: heimdall-preview-gateway
+githubAppID: ""
+githubClientID: ""
+# These IDs must match the trusted repository registration.
+repositories: []
+image: ""
+replicas: 2

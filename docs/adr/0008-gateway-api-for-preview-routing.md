@@ -37,10 +37,10 @@ GA since 2023):
   end-to-end test), Envoy Gateway, Istio, Cilium, or the AWS Load Balancer
   Controller's Gateway API support on EKS.
 
-Visibility (`private | org | public`) is recorded on each route as the
-`heimdall.dev/visibility` annotation; enforcing it (OIDC in front of the
-Gateway) is P7's job, and no preview URL is exposed beyond a trusted team
-before then.
+The [private preview access profile](../private-preview-access.md) places a
+GitHub authorization proxy behind an HTTPS edge Gateway and keeps the
+per-service HTTPRoutes on a dedicated internal Gateway. Every hostname on
+this profile requires repository collaborator access.
 
 ## Consequences
 - The wildcard key never leaves the gateway namespace; a compromised preview
