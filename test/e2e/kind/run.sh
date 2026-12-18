@@ -109,9 +109,11 @@ log "Build heimdall and the ShopFlow images"
 
 HEIMDALL="$WORK/heimdall$(go env GOEXE)"
 (cd "$ROOT" && go build -o "$HEIMDALL" ./cmd/heimdall)
-push() { # name context -> prints a digest-pinned reference
+push() { # name context [dockerfile] -> prints a digest-pinned reference
   local ref="localhost:$REGISTRY_PORT/shopflow-$1:e2e" digest
-  docker build --quiet --tag "$ref" "$2" >/dev/null
+  local -a opts=()
+  if [[ -n ${3:-} ]]; then opts+=(--file "$3"); fi
+  docker build --quiet --tag "$ref" "${opts[@]}" "$2" >/dev/null || fail "could not build $ref"
   digest=$(docker push "$ref" | sed -n 's/.*digest: \(sha256:[a-f0-9]\{64\}\).*/\1/p' | tail -n1)
   [[ $digest == sha256:* ]] || fail "no digest for $ref"
   echo "localhost:$REGISTRY_PORT/shopflow-$1@$digest"

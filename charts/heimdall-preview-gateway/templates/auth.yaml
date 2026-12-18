@@ -85,7 +85,7 @@ spec:
             - {{ printf "--base-domain=%s" .Values.baseDomain | quote }}
             - {{ printf "--auth-host=%s" .Values.authHost | quote }}
             - {{ printf "--agent-namespace=%s" .Values.agentNamespace | quote }}
-            - {{ printf "--upstream=http://heimdall-nginx.%s.svc.%s:80" .Values.internalNamespace .Values.clusterDomain | quote }}
+            - {{ printf "--upstream=http://heimdall-%s.%s.svc.%s:80" .Values.gatewayClass .Values.internalNamespace .Values.clusterDomain | quote }}
             - --repositories=/registrations/repositories.json
           ports:
             - {name: http, containerPort: 8080}
