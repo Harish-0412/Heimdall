@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  Clock3,
   Copy,
   FileCode2,
   GitBranch,
@@ -29,6 +30,13 @@ const guides = [
     tag: "OPERATIONS",
     description: "Provision the control plane and enroll an outbound agent.",
     icon: Network,
+  },
+  {
+    file: "lifecycle.md",
+    title: "Sleep, wake and budgets",
+    tag: "OPERATIONS",
+    description: "Configure idle detection, review usage and control spending.",
+    icon: Clock3,
   },
   {
     file: "github-app-setup.md",

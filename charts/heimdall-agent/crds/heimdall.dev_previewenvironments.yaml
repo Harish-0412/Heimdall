@@ -167,7 +167,7 @@ spec:
               deploymentGeneration:
                 description: |-
                   DeploymentGeneration identifies the deployed baseline for a control-plane
-                  request. A lower value means reset this deployment in place. An equal
+                  request. A lower value selects an in-place reset, sleep or wake. An equal
                   value carries a previous nonce across a redeploy without replaying it.
                   Omit for direct cluster use where resetNonce alone requests a reset.
                 format: int64
@@ -176,10 +176,11 @@ spec:
               desiredState:
                 default: Running
                 description: |-
-                  DesiredState is Running (default) or Destroyed. Destroyed removes every
-                  resource but keeps this object; deleting the object also destroys.
+                  Sleeping stops application workloads and keeps dependencies and volumes.
+                  Destroyed removes every resource but keeps this object.
                 enum:
                 - Running
+                - Sleeping
                 - Destroyed
                 type: string
               environmentID:
@@ -191,9 +192,8 @@ spec:
                 - message: environmentID is immutable
                   rule: self == oldSelf
               expiresAt:
-                description: |-
-                  ExpiresAt is when the environment expires. Recorded as metadata; TTL
-                  enforcement arrives in P8.
+                description: ExpiresAt is enforced by the control plane for connected
+                  previews.
                 format: date-time
                 type: string
               generation:
@@ -240,6 +240,11 @@ spec:
                 format: int64
                 minimum: 0
                 type: integer
+              resume:
+                description: |-
+                  Resume restores an existing sleeping deployment without reapplying data
+                  jobs. This distinguishes wake from a reset after a controller restart.
+                type: boolean
               scenario:
                 description: Scenario selects a named, reviewed recipe from Config
                   for this nonce.
@@ -296,9 +301,21 @@ spec:
             - message: deploymentGeneration cannot exceed generation
               rule: '!has(self.deploymentGeneration) || self.deploymentGeneration
                 <= self.generation'
-            - message: resetting an earlier deployment requires a positive nonce
+            - message: an earlier deployment requires reset, sleep or wake
               rule: '!has(self.deploymentGeneration) || self.deploymentGeneration
-                == self.generation || self.resetNonce > 0'
+                == self.generation || self.resetNonce > 0 || self.desiredState ==
+                ''Sleeping'' || (has(self.resume) && self.resume)'
+            - message: only a running preview can resume
+              rule: '!(has(self.resume) && self.resume) || self.desiredState == ''Running'''
+            - message: sleep and wake require an earlier deployment and no scenario
+              rule: (self.desiredState != 'Sleeping' && !(has(self.resume) && self.resume))
+                || (has(self.deploymentGeneration) && self.deploymentGeneration <
+                self.generation && !has(self.scenario))
+            - message: sleep and wake require a new generation
+              rule: self.generation > oldSelf.generation || self.desiredState == 'Destroyed'
+                || ((self.desiredState == 'Sleeping') == (oldSelf.desiredState ==
+                'Sleeping') && (has(self.resume) && self.resume) == (has(oldSelf.resume)
+                && oldSelf.resume))
             - message: a deployment cannot carry a scenario without an in-place reset
               rule: '!has(self.scenario) || !has(self.deploymentGeneration) || self.deploymentGeneration
                 < self.generation'
@@ -558,6 +575,8 @@ spec:
                     enum:
                     - Apply
                     - Reset
+                    - Sleep
+                    - Wake
                     - Destroy
                     type: string
                 required:
@@ -577,6 +596,9 @@ spec:
                 - Ready
                 - Degraded
                 - Resetting
+                - Suspending
+                - Sleeping
+                - Waking
                 - Failed
                 - Destroying
                 - Destroyed

@@ -1,5 +1,11 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import type { Environment, ResetPlan, ResetRun } from "../src/dashboard/data";
+import type {
+  Budget,
+  Environment,
+  ResetPlan,
+  ResetRun,
+  UsageReport,
+} from "../src/dashboard/data";
 
 const TOKEN = "dashboard-test-token-memory-only";
 
@@ -85,6 +91,8 @@ interface APIStub {
   }[];
   error?: { status: number; code: string; message: string; requestID: string };
   onAction?: (route: Route) => Promise<void>;
+  onUsage?: (route: Route) => Promise<void>;
+  onBudget?: (route: Route) => Promise<void>;
   onEnvironments?: (route: Route) => Promise<void>;
   onLogs?: (route: Route) => Promise<void>;
   onReadLogs?: (route: Route) => Promise<void>;
@@ -108,6 +116,10 @@ async function mockAPI(
     });
     if (api.error) {
       await route.fulfill({ status: api.error.status, json: api.error });
+    } else if (url.pathname === "/v1/usage" && api.onUsage) {
+      await api.onUsage(route);
+    } else if (url.pathname === "/v1/budget" && api.onBudget) {
+      await api.onBudget(route);
     } else if (url.pathname === "/v1/environments" && api.onEnvironments) {
       await api.onEnvironments(route);
     } else if (url.pathname === "/v1/environments") {
@@ -370,6 +382,36 @@ test("environment inspector exposes the real pipeline, services, timeline and sa
     .click();
   await expect(details).toHaveCount(0);
   await expect(page).not.toHaveURL(/env=/);
+});
+
+test("manual sleep preserves data and hides routes until wake", async ({
+  page,
+}) => {
+  await page.goto("/dashboard");
+  await page.getByRole("button", { name: "Inspect shopflow #184" }).click();
+  const details = inspector(page);
+  await details.getByRole("button", { name: "Sleep preview" }).click();
+  const confirmation = page.getByRole("dialog", {
+    name: "Sleep this preview?",
+  });
+  await expect(confirmation).toContainText("Managed data stays online");
+  await confirmation.getByRole("button", { name: "Simulate sleep" }).click();
+  await expect(details.getByText("Sleeping", { exact: true })).toBeVisible();
+  await expect(
+    details.getByRole("button", { name: "Reset", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    details.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeDisabled();
+  await expect(details.locator(".fd-preview-url code")).toHaveCount(0);
+  await noOverflow(page);
+  await details.getByRole("button", { name: "Wake preview" }).click();
+  await page.getByRole("button", { name: "Simulate wake" }).click();
+  await expect(
+    details.getByRole("button", { name: "Sleep preview" }),
+  ).toBeEnabled();
+  await expect(details.locator(".fd-preview-url code")).toBeVisible();
+  await noOverflow(page);
 });
 
 test("failed diagnosis provides evidence and reset requires a focused confirmation", async ({
@@ -1177,6 +1219,20 @@ test("onboarding is a persistent manual checklist and documentation handles sear
   await expect(
     reader.getByText("Exactly what is reset", { exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: /Sleep, wake and budgets/ }).click();
+  await expect(
+    reader.getByRole("heading", { name: "Preview lifecycle operations" }),
+  ).toBeVisible();
+  for (const name of [
+    "Activity signals",
+    "Usage accounting",
+    "Budget controls",
+  ]) {
+    await expect(
+      reader.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+  }
+  await noOverflow(page);
   await page.route("**/docs/dashboard-quickstart.md", (route) =>
     route.fulfill({ status: 503, body: "Unavailable" }),
   );
@@ -1256,4 +1312,253 @@ test("all six launch scenes are reachable and explicitly illustrative", async ({
       page.getByRole("button", { name: "Open navigation", exact: true }),
     ).toHaveAttribute("aria-expanded", "false");
   }
+});
+
+function exampleUsage(): UsageReport {
+  const now = new Date();
+  const month = now.toISOString().slice(0, 7);
+  const allocation = { cpuMilli: 420, memoryMi: 1216, storageMi: 2048 };
+  const totals = {
+    runningHours: 39,
+    sleepingHours: 8,
+    unknownHours: 0,
+    cpuCoreHours: 17.74,
+    memoryGiBHours: 50.81,
+    storageGiBHours: 94,
+    computeUSD: 4.5,
+    storageUSD: 0.75,
+    clusterUSD: 3.25,
+    nodesUSD: 1.5,
+    estimatedUSD: 10,
+    hourlyUSD: 0.21,
+  };
+  return {
+    tenantID: "tenant-acme",
+    canEdit: true,
+    month,
+    from: month + "-01T00:00:00Z",
+    through: now.toISOString(),
+    budget: {
+      version: 3,
+      mode: "observe",
+      monthlyLimitCents: 1200,
+      alertPercent: 80,
+      quota: {
+        maxEnvironments: 5,
+        maxCpuMilli: 2000,
+        maxMemoryMi: 4096,
+        maxStorageMi: 8192,
+      },
+      rates: {
+        cpuMicrosPerCoreHour: 100000,
+        memoryMicrosPerGiBHour: 10000,
+        storageMicrosPerGiBHour: 500,
+        clusterMicrosPerHour: 40000,
+        nodeMicrosPerHour: 90000,
+      },
+    },
+    items: [
+      {
+        ...totals,
+        environmentID: "env-live-71",
+        repositoryID: "repository-catalog",
+        clusterID: "cluster-acme",
+        repository: "acme/catalog",
+        pullRequest: 71,
+        allocation,
+        state: "running",
+      },
+    ],
+    allocation,
+    totals,
+    projectedUSD: 13.1,
+    status: "projected",
+    unmetered: 0,
+  };
+}
+test("usage and budget show live reservations, enforce a cap and preserve version checks", async ({
+  page,
+}, testInfo) => {
+  const api = await mockAPI(page);
+  const report = exampleUsage();
+  api.onUsage = async (route) => {
+    const month = new URL(route.request().url()).searchParams.get("month");
+    await route.fulfill({ json: { ...report, month: month || report.month } });
+  };
+  let conflict = true;
+  api.onBudget = async (route) => {
+    if (conflict) {
+      await route.fulfill({
+        status: 409,
+        json: {
+          code: "state.version_conflict",
+          message: "Budget has changed",
+          requestID: "conflict-1",
+        },
+      });
+      return;
+    }
+    const input = route.request().postDataJSON() as Budget;
+    report.budget = { ...input, version: input.version + 1 };
+    report.status = "healthy";
+    await route.fulfill({ json: report.budget });
+  };
+  await page.goto("/dashboard");
+  await connect(page);
+  await expect(page.getByText("$0.21", { exact: false })).toBeVisible();
+  await page
+    .getByRole("button", { name: /Reservations through expiry/ })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Usage and budget" }),
+  ).toBeVisible();
+  await expect(page.getByText("$12.00 monthly cap")).toBeVisible();
+  await expect(page.getByText("420 of 2,000 m")).toBeVisible();
+  await page.getByText("acme/catalog #71", { exact: true }).click();
+  await expect(page.getByText("17.74 core-h", { exact: true })).toBeVisible();
+  await noOverflow(page);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await page.screenshot({
+    path: testInfo.outputPath("dashboard-usage.png"),
+    scale: "css",
+    fullPage: true,
+    animations: "disabled",
+  });
+  await page.getByRole("button", { name: "Edit budget" }).click();
+  const editor = page.getByRole("form", { name: "Edit tenant budget" });
+  await editor.getByLabel("Monthly limit").fill("42.75");
+  await editor.getByRole("button", { name: "Save budget" }).click();
+  await expect(editor.getByRole("alert")).toContainText("Budget has changed");
+  await expect(editor.getByLabel("Monthly limit")).toHaveValue("42.75");
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  conflict = false;
+  await page.getByRole("button", { name: "Edit budget" }).click();
+  await editor.getByLabel("Mode").selectOption("enforce");
+  await editor.getByLabel("Monthly limit").fill("42.75");
+  await editor.getByLabel("CPU per core-hour").fill("0.0185");
+  await editor.getByLabel("Storage (MiB)").fill("16384");
+  await noOverflow(page);
+  await editor.getByRole("button", { name: "Save budget" }).click();
+  await expect(page.getByText("$42.75 monthly cap")).toBeVisible();
+  await expect(page.getByText("BUDGET ENFORCED")).toBeVisible();
+  expect(
+    api.requests.filter((r) => r.method === "PUT").at(-1)?.body,
+  ).toMatchObject({
+    version: 3,
+    mode: "enforce",
+    monthlyLimitCents: 4275,
+    rates: { cpuMicrosPerCoreHour: 18500 },
+    quota: { maxStorageMi: 16384 },
+  });
+  await page.getByLabel("UTC month").fill("2023-06");
+  await expect(page.getByText("USD · 2023-06 UTC")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit budget" })).toHaveCount(
+    0,
+  );
+  await noOverflow(page);
+});
+test("the sample calculator stays local and viewer usage cannot edit a budget", async ({
+  page,
+}) => {
+  const api = await mockAPI(page);
+  const report = exampleUsage();
+  report.canEdit = false;
+  report.status = "unpriced";
+  for (const k of Object.keys(report.budget.rates) as (keyof Budget["rates"])[])
+    report.budget.rates[k] = 0;
+  report.budget.monthlyLimitCents = 0;
+  api.onUsage = async (route) => route.fulfill({ json: report });
+  await page.goto("/dashboard");
+  await navigate(page, "Usage & budget");
+  await expect(
+    page.getByRole("region", { name: "Sample cost calculator" }),
+  ).toBeVisible();
+  await page.getByRole("slider").press("Home");
+  await expect(page.getByText("$0.00", { exact: true })).toBeVisible();
+  expect(api.requests).toHaveLength(0);
+  await noOverflow(page);
+  await navigate(page, "Environments");
+  await connect(page);
+  await navigate(page, "Usage & budget");
+  await expect(page.getByText(/No prices are configured/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit budget" })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText("$10.00", { exact: true })).toHaveCount(0);
+  await noOverflow(page);
+});
+test("live power commands use the confirmed version and handle dormant status", async ({
+  page,
+}) => {
+  const env = liveEnvironment({ sleepAfterSeconds: 600 });
+  const api = await mockAPI(page, [env]);
+  api.onAction = async (route) => {
+    const sleep = route.request().postDataJSON().action === "sleep";
+    const next = liveEnvironment({
+      generation: sleep ? 3 : 4,
+      version: sleep ? 8 : 9,
+      phase: sleep ? "Sleeping" : "Ready",
+      desiredState: sleep ? "Sleeping" : "Running",
+      status: sleep
+        ? { phase: "Sleeping", deployedGeneration: 3 }
+        : { ...env.status, deployedGeneration: 4 },
+    });
+    api.environments = [next];
+    await route.fulfill({ json: next });
+  };
+  await page.goto("/dashboard");
+  await connect(page);
+  await page
+    .getByRole("button", { name: "Inspect acme/catalog #71", exact: true })
+    .click();
+  const details = inspector(page);
+  await expect(details.getByText(/Auto-sleep waits/)).toBeVisible();
+  for (const action of ["sleep", "wake"]) {
+    await details.getByRole("button", { name: action + " preview" }).click();
+    await page.getByRole("button", { name: "Confirm " + action }).click();
+    await expect(
+      details
+        .getByText(action === "sleep" ? "Sleeping" : "Ready", { exact: true })
+        .first(),
+    ).toBeVisible();
+  }
+  const actions = api.requests.filter((r) => r.method === "POST");
+  expect(actions.map((a) => a.body)).toEqual([
+    { action: "sleep", version: 7 },
+    { action: "wake", version: 8 },
+  ]);
+  expect(new Set(actions.map((a) => a.idempotencyKey)).size).toBe(2);
+  await noOverflow(page);
+});
+
+test("a failed wake can resume without retrying the deployment or resetting data", async ({
+  page,
+}) => {
+  const env = liveEnvironment({ phase: "Failed", status: {} });
+  env.spec.resume = true;
+  const api = await mockAPI(page, [env]);
+  api.onAction = async (route) => {
+    const next = { ...env, generation: 3, version: 8, phase: "Waking" };
+    api.environments = [next];
+    await route.fulfill({ json: next });
+  };
+  await page.goto("/dashboard");
+  await connect(page);
+  await page
+    .getByRole("button", { name: "Inspect acme/catalog #71", exact: true })
+    .click();
+  const details = inspector(page);
+  for (const name of ["Retry", "Reset"]) {
+    await expect(
+      details.getByRole("button", { name, exact: true }),
+    ).toBeDisabled();
+  }
+  await expect(details.getByText(/Wake failed/)).toBeVisible();
+  await details.getByRole("button", { name: "Wake preview" }).click();
+  await page.getByRole("button", { name: "Confirm wake" }).click();
+  await expect(details.getByText(/Restoring services/)).toBeVisible();
+  expect(
+    api.requests.filter((r) => r.method === "POST").map((a) => a.body),
+  ).toEqual([{ action: "wake", version: 7 }]);
+  await noOverflow(page);
 });

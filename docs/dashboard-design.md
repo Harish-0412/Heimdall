@@ -24,11 +24,11 @@ this snapshot distinguishes the present slice from the remaining work.
 | Live connection | Same-origin bearer API session in memory, environment/cluster reads, manual refresh plus 15-second refresh while the page is visible |
 | Timeline and logs | Paginated event history on request, refresh control; 100-line redacted log requests with bounded polling; authenticated SSE remains deferred |
 | Log lifetime | Server log requests/results expire after two minutes. Returned text is discarded within two minutes and on selection/generation changes; it is not saved to browser storage |
-| Actions | Retry/reset/extend/delete confirmations and API requests using the observed version and idempotency header; accepted intent remains distinct from completed agent work |
+| Actions | Retry, reset, extend, sleep, wake and delete use the observed version and an idempotency key. The agent reports completion separately. |
 | Onboarding | Four guided steps, copied starter command and locally saved self-reported checklist; workflow placeholders require replacement and verification is operator/user evidence |
-| Documentation | Six guide cards, local-source reader and diagnosis pointers; safe headings, paragraphs, basic lists/tables, inline links/code/bold and fenced code. Four contract/setup references are mirrored; unpublished repository links appear as text. Nested Markdown and full cross-document navigation remain follow-up work |
+| Documentation | Guide cards, local-source reader and diagnosis pointers; safe headings, paragraphs, basic lists/tables, inline links/code/bold and fenced code. Four contract/setup references are mirrored; unpublished repository links appear as text. Nested Markdown and full cross-document navigation remain follow-up work |
 | Launch rehearsal | Six explicitly illustrative scenes for parallel previews, isolation, diagnosis, reset, trust refusal and cleanup; `npm run demo:record` produces a sample WebM backup/screenshots. Real execution and recording remain acceptance work |
-| Allocation display | Sample formula: 1.5 vCPU × $0.06 + 3 GiB × $0.03 = $0.18/hour; storage/shared infrastructure excluded. Live cost is unavailable until validated P8 metering exists |
+| Allocation display | Live monthly requested-resource estimates, allocations by PR, tenant quotas, forecasts and an administrator budget editor. The sample calculator uses illustrative rates. |
 
 The implemented base palette is approximately `#F7F6F2` canvas, `#22232B`
 navigation, `#292830` primary ink and `#6555B6` violet identity, with teal
@@ -39,7 +39,7 @@ palette and can evolve with the implementation.
 
 Further design work includes additional service URLs, expiry-focused shortcuts,
 full semantic Markdown navigation, role-aware UI backed by a real profile/session
-contract, validated allocation metering and SSE. Implementation review also
+contract and SSE. Implementation review also
 covers binding a confirmation to the captured environment/version, focus
 containment for compact overlays and validating nested API response data before
 rendering. These refinements do not change the P11 release evidence required
@@ -162,11 +162,11 @@ element into its own file. Keep domain parsing separate from visual rendering.
 | Detail tabs | Timeline and Logs with visible selected state | Keyboard navigation, narrow screen, background loading |
 | Timeline | Ordered durable events with generation and timestamp, load more/refresh | Empty, pending, populated, stale generation, load error |
 | Log request panel | Workload selection/input, bounded tail count, Fetch logs, returned redacted text | Idle, pending, completed, failed, expired, unsupported workload |
-| Lifecycle action bar | Retry, Reset data, Extend expiry, Delete preview | Enabled, submitting, success awaiting observation, rejected/conflict |
+| Lifecycle action bar | Retry, Reset data, Extend expiry, Sleep preview, Wake preview, Delete preview | Enabled, submitting, success awaiting observation, rejected/conflict |
 | Reset/delete confirmation | Environment name, exact consequence, cancel, one clear action | Focus trapped, submitting, error, return focus |
 | Extension form | Expiry input and explanation of policy bound | Invalid date, within UI limits, API policy rejection |
 | Action feedback | Typed error or accepted intent and request correlation | 401, 403, 409, 429, server/network error, accepted |
-| Allocation cost card | Estimated allocation model or honest unavailable state | Sample estimate, live unavailable, future model with source/rates |
+| Allocation cost card | Estimated allocation model or honest unavailable state | Sample estimate, unpriced, incomplete, priced, projected cap, limit reached |
 | Empty state | Explain why there are no previews and link to setup | No data, no filter matches, disconnected |
 | Setup stepper | App installation, agent connection, reviewed config/workflow, first PR | To do, self-reported, evidence verified, blocked |
 | Setup command card | CLI workflow ref + real application port, copy feedback | Incomplete input, valid pinned ref, copied, clipboard unavailable |
@@ -244,13 +244,11 @@ hosting needs an HTTPS same-origin reverse proxy to the API and a fallback to
 The first slice can poll events; SSE can follow with an authenticated fetch
 reader, cancellation, backoff and durable event-ID deduplication.
 
-The API currently supports `retry`, `reset`, `extend` and `delete` only. It has
-no sleep/wake action, billing/usage endpoint, repository-list endpoint, browser
-login/profile endpoint or public launch recording. These must be explicit
-follow-up work. The UI must not create convincing placeholders for missing live
-facts. Live allocation cost reads **Not available** until the P8 model has a
-validated backend source. Sample mode may show an illustrative estimate with
-its rates and formula. It is an estimate of allocated resources, not an invoice.
+The API supports retry, reset, extend, sleep, wake and delete. Connected
+previews expose [allocation estimates and budget controls](lifecycle.md).
+Only administrators can save budget changes. Sample mode uses an isolated
+calculator. A repository-list endpoint, browser login and profile endpoint,
+and public launch recording remain follow-up work.
 
 ## Responsive and accessibility design
 

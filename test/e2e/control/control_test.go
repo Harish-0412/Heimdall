@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +27,11 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/controlapi/gen"
 	"github.com/heimdall-dev/heimdall/internal/controlclient"
 	"github.com/heimdall-dev/heimdall/internal/domain"
+	"github.com/heimdall-dev/heimdall/internal/lifecycle"
+	"github.com/heimdall-dev/heimdall/internal/store"
 	"github.com/heimdall-dev/heimdall/internal/store/storetest"
+	"github.com/heimdall-dev/heimdall/internal/usage"
+	"github.com/jackc/pgx/v5"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,6 +55,7 @@ type live struct {
 	seedSHA   string
 	bundleRef string
 	offline   atomic.Bool
+	idle      atomic.Pointer[gen.Environment]
 	handler   atomic.Value
 }
 
@@ -93,6 +99,10 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(503)
 			_, _ = io.WriteString(w, `{"code":"api.unavailable","message":"temporary test outage"}`)
+			return
+		}
+		if r.URL.Path == "/api/v1/query" {
+			e.activityMetrics(w, r)
 			return
 		}
 		e.handler.Load().(http.Handler).ServeHTTP(w, r)
@@ -169,6 +179,7 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	}
 	e.tail(two.Id)
 	e.verifyPeerIsolation(two, func() { e.replayScenario(one.Id, run) })
+	e.verifyIdle(e.read(one.Id))
 	// A first-build registry failure is visible through the API even before a
 	// PreviewEnvironment exists, and can still be deleted without its bundle.
 	missing := e.createWithBundle("env-503", 503, e.bundleRef[:strings.LastIndex(e.bundleRef, "@")+1]+"sha256:"+strings.Repeat("0", 64))
@@ -192,6 +203,10 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	}
 	e.handler.Store(controlapi.New(e.f.Store, controlapi.Options{}).Handler())
 	e.timeline(one.Id) // History survives replacement of the API process.
+	one, two = e.read(one.Id), e.read(two.Id)
+	if !two.ExpiresAt.After(one.ExpiresAt.Add(time.Second)) {
+		t.Fatal("second preview lost its extension")
+	}
 	// Authoritative API outage exceeds several sweep passes and the configured
 	// grace period. Unknown desired state must never become an empty set.
 	e.offline.Store(true)
@@ -203,12 +218,22 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	if actual.Spec.DesiredState != v1alpha1.DesiredRunning {
 		t.Fatal("source outage changed desired state")
 	}
+	// Restart the deadline scanner on a fresh restricted connection while the
+	// agent still cannot fetch intent. Advance only the scanner's clock.
+	worker, err := store.New(ctx, e.f.AppDSN)
+	e.must(err)
+	_, err = lifecycle.Sweep(ctx, worker, one.ExpiresAt.Add(time.Second))
+	worker.Close()
+	e.must(err)
+	intent, err := e.f.Store.GetEnvironment(ctx, e.f.Principal, one.Id)
+	e.must(err)
+	if intent.Phase != "Destroying" || intent.Generation != one.Generation+1 || intent.DesiredState != "Destroyed" {
+		t.Fatalf("restarted expiry worker lost intent: %+v", intent)
+	}
+	e.must(e.k.Get(ctx, types.NamespacedName{Name: namespace}, &ns))
 	e.offline.Store(false)
 	two = e.ready(two.Id, two.Generation, 2*time.Minute)
-	t.Log("agent and API restart recovered; API outage preserved both previews")
-	one = e.read(one.Id)
-	one = e.action(one, "delete")
-	e.wait(one.Id, "Destroyed", one.Generation, 5*time.Minute)
+	e.wait(one.Id, "Destroyed", intent.Generation, 5*time.Minute)
 	e.eventually("deleted preview namespace fully removed", 2*time.Minute, func() bool { return apierrors.IsNotFound(e.k.Get(ctx, types.NamespacedName{Name: namespace}, &ns)) })
 	var fixture corev1.ConfigMap
 	e.eventually("deleted preview fixture removed", time.Minute, func() bool {
@@ -224,11 +249,62 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	time.Sleep(3 * time.Second) // Both webhook replicas pull the new policy.
 	two = e.action(two, "delete")
 	e.wait(two.Id, "Destroyed", two.Generation, 5*time.Minute)
+	var final usage.Report
+	e.request("GET", "/v1/usage", nil, "", 200, &final)
+	if final.Allocation.CPUMilli != 0 || final.Allocation.MemoryMi != 0 || final.Allocation.StorageMi != 0 || final.Totals.HourlyUSD != 0 {
+		t.Fatalf("charges remained after cleanup: %+v", final.Allocation)
+	}
 	policy.MaxServices = originalMaxServices
 	e.request("PUT", "/v1/policy", policy, "", 200, nil)
-	t.Log("API delete removed first preview while the second stayed Ready; cleanup also succeeded after policy tightened")
+	t.Log("durable expiry removed the first preview after the outage, the extended peer stayed Ready and manual cleanup succeeded after policy tightened")
 }
 
+// Serve representative recording-rule samples to the actual in-cluster
+// agent. No sample is published for the other preview.
+func (e *live) activityMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" || !strings.Contains(r.URL.Query().Get("query"), e.f.Cluster.ID) {
+		e.t.Error("invalid or credential-bearing activity request")
+		http.Error(w, "bad query", 400)
+		return
+	}
+	result := []map[string]any{}
+	if env := e.idle.Load(); env != nil {
+		now := time.Now().Add(-2 * time.Second).Unix()
+		for _, signal := range []string{"requests", "in_flight", "active_jobs", "queue_depth"} {
+			labels := map[string]string{"cluster_id": e.f.Cluster.ID, "environment_id": env.Id, "generation": fmt.Sprint(env.Generation), "signal": signal}
+			result = append(result, map[string]any{"metric": labels, "values": [][]any{{now, "0"}}})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
+}
+
+func (e *live) verifyIdle(env gen.Environment) {
+	ctx := e.t.Context()
+	if env.SleepAfterSeconds == nil || *env.SleepAfterSeconds != 600 || env.ResetNonce < 2 {
+		e.t.Fatal("scenario replay or idle threshold missing")
+	}
+	// Accelerate just the elapsed quiet interval in the disposable database.
+	// The last observation, sleep decision, cluster operations and wake are live.
+	conn, err := pgx.Connect(ctx, e.f.AdminDSN)
+	e.must(err)
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, `UPDATE heimdall.environments SET idle_since=clock_timestamp()-interval '11 minutes',activity_observed_at=clock_timestamp()-interval '5 seconds' WHERE id=$1 AND generation=$2`, env.Id, env.Generation)
+	e.must(err)
+	e.idle.Store(&env)
+	sleep := e.wait(env.Id, "Sleeping", env.Generation+1, 4*time.Minute)
+	e.idle.Store(nil)
+	wake := e.action(sleep, "wake")
+	awake := e.ready(env.Id, wake.Generation, 4*time.Minute)
+	if awake.ResetNonce != env.ResetNonce || awake.IdleSince != nil || !awake.ExpiresAt.Equal(env.ExpiresAt) {
+		e.t.Fatal("automatic sleep or manual wake lost the reset or expiry")
+	}
+	var history gen.ResetHistory
+	e.request("GET", "/v1/environments/"+env.Id+"/runs", nil, "", 200, &history)
+	if len(history.Items) != 2 {
+		e.t.Fatalf("wake replayed a scenario: %d runs", len(history.Items))
+	}
+	e.t.Log("fresh activity report triggered exactly one automatic sleep, wake retained both QA runs")
+}
 func (e *live) install(agentURL string) {
 	var enrollment gen.Enrollment
 	e.request("POST", "/v1/clusters/"+e.f.Cluster.ID+"/enrollment", nil, "", 201, &enrollment)
@@ -239,7 +315,7 @@ func (e *live) install(agentURL string) {
 	if len(image) != 2 {
 		e.t.Fatal("pinned agent image required")
 	}
-	e.command("helm", "upgrade", "--install", "heimdall-agent", os.Getenv("HEIMDALL_E2E_CHART"), "--kube-context", e.context, "--namespace", "heimdall-system", "--set", "replicaCount=2", "--set", "platform.baseDomain=preview.test", "--set", "platform.urlScheme=http", "--set", "operations.stepTimeout=6m", "--set", "operations.resyncInterval=20s", "--set", "operations.maxBackoff=20s", "--set", "source.type=api", "--set", "source.syncInterval=2s", "--set-string", "source.controlPlane.url="+agentURL, "--set-string", "source.controlPlane.clusterID="+e.f.Cluster.ID, "--set", "source.controlPlane.allowLocalHTTP=true", "--set", "source.controlPlane.registryPlainHTTP=true", "--set", "sweeper.interval=5s", "--set", "sweeper.gracePeriod=20s", "--set-string", "image.repository="+image[0], "--set-string", "image.digest="+image[1], "--wait", "--timeout", "5m")
+	e.command("helm", "upgrade", "--install", "heimdall-agent", os.Getenv("HEIMDALL_E2E_CHART"), "--kube-context", e.context, "--namespace", "heimdall-system", "--set", "replicaCount=2", "--set", "platform.baseDomain=preview.test", "--set", "platform.urlScheme=http", "--set", "operations.stepTimeout=6m", "--set", "operations.resyncInterval=20s", "--set", "operations.maxBackoff=20s", "--set", "source.type=api", "--set", "source.syncInterval=2s", "--set-string", "source.controlPlane.url="+agentURL, "--set-string", "source.controlPlane.activityPrometheusURL="+agentURL, "--set-string", "source.controlPlane.clusterID="+e.f.Cluster.ID, "--set", "source.controlPlane.allowLocalHTTP=true", "--set", "source.controlPlane.registryPlainHTTP=true", "--set", "sweeper.interval=5s", "--set", "sweeper.gracePeriod=20s", "--set-string", "image.repository="+image[0], "--set-string", "image.digest="+image[1], "--wait", "--timeout", "5m")
 	var deployment appsv1.Deployment
 	e.must(e.k.Get(ctx, types.NamespacedName{Namespace: "heimdall-system", Name: "heimdall-agent"}, &deployment))
 	if deployment.Status.ReadyReplicas != 2 {
@@ -402,21 +478,17 @@ func (e *live) replayScenario(id string, prior gen.ResetRun) {
 	e.t.Log("replaying the reviewed checkout produced exactly one linked result, original receipt unchanged")
 }
 
-// Hold a port forward to the second preview while extending its expiry and
-// resetting its peer. Neither operation may change the existing order.
-func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
-	ctx := context.Background()
-	var pe v1alpha1.PreviewEnvironment
-	e.must(e.k.Get(ctx, types.NamespacedName{Namespace: "heimdall-system", Name: env.Name}, &pe))
+func (e *live) forwardPreview(ctx context.Context, namespace string) (string, func()) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	e.must(err)
 	port := listener.Addr().(*net.TCPAddr).Port
 	e.must(listener.Close())
 	forwardCtx, cancel := context.WithCancel(ctx)
-	forward := exec.CommandContext(forwardCtx, "kubectl", "--context", e.context, "-n", pe.Status.Namespace, "port-forward", "service/api", fmt.Sprintf("%d:8080", port), "--address=127.0.0.1")
+	forward := exec.CommandContext(forwardCtx, "kubectl", "--context", e.context, "-n", namespace, "port-forward", "service/api", fmt.Sprintf("%d:8080", port), "--address=127.0.0.1")
 	forward.Stdout, forward.Stderr = io.Discard, io.Discard
 	e.must(forward.Start())
-	defer func() { cancel(); _ = forward.Wait() }()
+	stop := sync.OnceFunc(func() { cancel(); _ = forward.Wait() })
+	e.t.Cleanup(stop)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	e.eventually("preview application port forward", 30*time.Second, func() bool {
@@ -427,6 +499,16 @@ func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
 		defer response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	})
+	return base, stop
+}
+
+// Keep an order across extension, a peer reset, and a full sleep/wake cycle.
+func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
+	ctx := e.t.Context()
+	var pe v1alpha1.PreviewEnvironment
+	e.must(e.k.Get(ctx, types.NamespacedName{Namespace: "heimdall-system", Name: env.Name}, &pe))
+	base, stop := e.forwardPreview(ctx, pe.Status.Namespace)
+	httpClient := &http.Client{Timeout: 5 * time.Second}
 	var products []struct {
 		SKU string `json:"sku"`
 	}
@@ -472,6 +554,127 @@ func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
 		e.t.Fatal("scenario replay modified the second preview, its order or its notification timestamp")
 	}
 	e.t.Log("expiry extension and replay in another preview preserved the existing order and worker result")
+	stop()
+	e.verifyPower(peer, pe.Status.Namespace)
+	base, stop = e.forwardPreview(ctx, pe.Status.Namespace)
+	defer stop()
+	if read() != before {
+		e.t.Fatal("sleep and wake lost the existing order or replayed its notification")
+	}
+	e.t.Log("sleep removed application pods and routes, wake restored the order with the original notification timestamp")
+}
+
+func (e *live) reservation(id string) usage.Line {
+	var report usage.Report
+	e.request("GET", "/v1/usage", nil, "", 200, &report)
+	for _, line := range report.Items {
+		if line.EnvironmentID == id {
+			return line
+		}
+	}
+	e.t.Fatalf("missing reservation for %s", id)
+	return usage.Line{}
+}
+
+func (e *live) verifyPower(env gen.Environment, namespace string) {
+	running := e.reservation(env.Id)
+	ctx := e.t.Context()
+	identities := func(asleep bool) map[string]types.UID {
+		var pods corev1.PodList
+		e.must(e.k.List(ctx, &pods, client.InNamespace(namespace)))
+		retained := map[string]types.UID{}
+		for _, pod := range pods.Items {
+			if pod.Status.Phase != corev1.PodRunning {
+				continue
+			}
+			switch pod.Labels["app.kubernetes.io/component"] {
+			case "service", "worker":
+				if asleep {
+					e.t.Fatalf("application pod is still running: %s", pod.Name)
+				}
+			default:
+				retained[pod.Name] = pod.UID
+			}
+		}
+		return retained
+	}
+	before := identities(false)
+	sleep := e.action(env, "sleep")
+	asleep := e.wait(env.Id, "Sleeping", sleep.Generation, 4*time.Minute)
+	var st v1alpha1.PreviewEnvironmentStatus
+	e.must(json.Unmarshal(asleep.Status, &st))
+	if len(st.URLs) != 0 || asleep.DesiredState != "Sleeping" || len(before) < 3 || !reflect.DeepEqual(before, identities(true)) {
+		e.t.Fatalf("unexpected sleeping preview: %s, retained pods: %v", asleep.Status, before)
+	}
+	var deployments appsv1.DeploymentList
+	e.must(e.k.List(ctx, &deployments, client.InNamespace(namespace)))
+	var paused int
+	for _, d := range deployments.Items {
+		switch d.Labels["app.kubernetes.io/component"] {
+		case "service", "worker":
+			if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 {
+				e.t.Fatalf("%s has not scaled to zero", d.Name)
+			}
+			paused++
+		}
+	}
+	if paused != 3 {
+		e.t.Fatalf("expected all 3 ShopFlow workloads paused, got %d", paused)
+	}
+	routes, err := exec.CommandContext(ctx, "kubectl", "--context", e.context, "-n", namespace, "get", "httproutes.gateway.networking.k8s.io", "-o", "name").Output()
+	e.must(err)
+	if len(bytes.TrimSpace(routes)) > 0 {
+		e.t.Fatalf("sleeping routes: %s", routes)
+	}
+	// Simulate a manual scale outside the agent. Periodic reconciliation
+	// must repair the original intent without waking the preview.
+	e.command("kubectl", "--context", e.context, "-n", namespace, "scale", "deployment/web", "--replicas=1")
+	e.eventually("sleep repairs an external scale change", 2*time.Minute, func() bool {
+		var app appsv1.Deployment
+		e.must(e.k.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "web"}, &app))
+		if app.Spec.Replicas == nil || *app.Spec.Replicas != 0 {
+			return false
+		}
+		current := e.read(env.Id)
+		if current.Version <= asleep.Version || current.Generation != asleep.Generation || current.Phase != "Sleeping" {
+			return false
+		}
+		asleep = current
+		return true
+	})
+	if !reflect.DeepEqual(before, identities(true)) {
+		e.t.Fatal("sleep repair disturbed retained data pods")
+	}
+	e.t.Log("sleep reconciled an external scale change without a new generation")
+	retained := e.reservation(env.Id)
+	if retained.State != usage.Sleeping || retained.Allocation.CPUMilli <= 0 || retained.Allocation.CPUMilli >= running.Allocation.CPUMilli ||
+		retained.Allocation.MemoryMi >= running.Allocation.MemoryMi || retained.Allocation.StorageMi == 0 || retained.Allocation.StorageMi != running.Allocation.StorageMi {
+		e.t.Fatalf("invalid sleeping allocation: %+v -> %+v", running.Allocation, retained.Allocation)
+	}
+	var original, applied usage.Budget
+	e.request("GET", "/v1/budget", nil, "", 200, &original)
+	limited := original
+	limited.MonthlyLimitCents, limited.Mode, limited.Rates.CPU = 1, usage.Enforce, 1_000_000
+	e.request("PUT", "/v1/budget", limited, "", 200, &applied)
+	var denial gen.Error
+	e.request("POST", "/v1/environments/"+env.Id+"/actions", gen.Action{Action: "wake", Version: asleep.Version}, "check-wake-cap", 409, &denial)
+	if denial.Code != "policy.budget_exceeded" || e.read(env.Id).Generation != asleep.Generation || e.reservation(env.Id).State != usage.Sleeping {
+		e.t.Fatalf("failed to block wake without side effects: %+v", denial)
+	}
+	original.Version = applied.Version
+	e.request("PUT", "/v1/budget", original, "", 200, nil)
+	wake := e.action(asleep, "wake")
+	awake := e.ready(env.Id, wake.Generation, 5*time.Minute)
+	if e.reservation(env.Id).Allocation != running.Allocation {
+		e.t.Fatal("wake lost the original reservation")
+	}
+	e.t.Log("retained data stayed metered, a capped wake was refused and the original reservation returned after authorized wake")
+	st = v1alpha1.PreviewEnvironmentStatus{}
+	e.must(json.Unmarshal(awake.Status, &st))
+	if len(st.URLs) == 0 || awake.Generation != env.Generation+2 || !awake.ExpiresAt.Equal(env.ExpiresAt) ||
+		awake.ResetNonce != env.ResetNonce || !reflect.DeepEqual(before, identities(false)) {
+		e.t.Fatalf("wake changed the deployment or data pods: %s", awake.Status)
+	}
 }
 
 func (e *live) previewRequest(c *http.Client, base, method, path string, input any, status int, out any) {

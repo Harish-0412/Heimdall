@@ -45,12 +45,15 @@ infrastructure modules remain P9 work.
 
 ```text
 pending -> building -> provisioning -> migrating -> seeding -> testing -> ready
-   any stage -> failed   (retry | reset | delete valid from failed)
-ready -> resetting -> ready;  ready -> sleeping -> waking -> ready
+   any stage -> failed   (recovery depends on the failed operation)
+ready -> resetting -> ready
+ready -> suspending -> sleeping -> waking -> ready
 any -> destroying -> destroyed
 ```
 
-Sleep/wake remains P8 work and is rejected by the current runtime. A CI build
+The [lifecycle controller](lifecycle.md) preserves the physical deployment
+when sleeping or waking. Automatic sleep requires complete activity data.
+Wake requires a manual action and quota and budget admission. A CI build
 reserves a new generation while the preceding committed spec remains intact;
 only a verified current-head callback makes that new deployment executable.
 

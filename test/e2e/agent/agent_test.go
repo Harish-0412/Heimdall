@@ -158,8 +158,19 @@ func (e *env) admission() {
 		spec["images"].(map[string]any)["api"] = "localhost:5003/shopflow-api:e2e"
 	}), "spec.config.inline", "pinned by digest")
 
-	// Sleeping arrives in P8; the API refuses it until then.
-	e.denied(e.edit(valid, func(spec map[string]any) { spec["desiredState"] = "Sleeping" }), "spec.desiredState", "Unsupported value")
+	// Unknown states fail enum validation. A valid sleep or wake intent
+	// additionally requires the earlier generation it operates on.
+	e.denied(e.edit(valid, func(spec map[string]any) { spec["desiredState"] = "Unknown" }), "spec.desiredState", "Unsupported value")
+	e.denied(e.edit(valid, func(spec map[string]any) { spec["desiredState"] = "Sleeping" }), "spec", "sleep and wake require an earlier deployment")
+	e.denied(e.edit(valid, func(spec map[string]any) { spec["resume"] = true }), "spec", "sleep and wake require an earlier deployment")
+	for _, state := range []string{"Sleeping", "Running"} {
+		e.admitted(e.edit(valid, func(spec map[string]any) {
+			spec["desiredState"], spec["deploymentGeneration"], spec["generation"] = state, 1, 2
+			if state == "Running" {
+				spec["resume"] = true
+			}
+		}))
+	}
 	e.t.Log("invalid configs, digest mismatches, unpinned images and unsupported states are rejected at admission")
 }
 

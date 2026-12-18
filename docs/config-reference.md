@@ -67,6 +67,12 @@ smokeTests:
 preview: {ttl: 48h, sleepAfter: 4h, visibility: private}   # private|org|public
 ```
 
+`preview.sleepAfter` is optional. Use at least 10 minutes and less than
+`ttl`. Only [verified inactivity](lifecycle.md#activity-signals) on an
+API-connected agent can trigger automatic sleep. Services and workers stop,
+managed data stays online, and the deadline remains active. Manual sleep
+and wake are available independently.
+
 ## Reset and QA
 
 The [reset and QA guide](reset-and-qa.md) covers the execution order, review

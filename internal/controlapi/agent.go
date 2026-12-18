@@ -57,7 +57,7 @@ func (s *Server) CreateEnvironment(w http.ResponseWriter, r *http.Request, param
 		s.fail(w, r, 400, "config.invalid", "The preview spec has unknown or invalid fields")
 		return
 	}
-	if spec.Tenant != p.TenantSlug || p.TenantSlug == "" || spec.Repository != repo.FullName || spec.EnvironmentID != in.Name || spec.Generation != 1 || spec.ResetNonce != 0 || spec.Scenario != "" || spec.DeploymentGeneration != 0 || (spec.DesiredState != "" && spec.DesiredState != v1alpha1.DesiredRunning) {
+	if spec.Tenant != p.TenantSlug || p.TenantSlug == "" || spec.Repository != repo.FullName || spec.EnvironmentID != in.Name || spec.Resume || spec.Generation != 1 || spec.ResetNonce != 0 || spec.Scenario != "" || spec.DeploymentGeneration != 0 || (spec.DesiredState != "" && spec.DesiredState != v1alpha1.DesiredRunning) {
 		s.fail(w, r, 400, "config.identity", "Spec identity must match the authenticated tenant, repository and name; initial generation must be 1")
 		return
 	}
@@ -310,6 +310,10 @@ func (s *Server) PushStatus(w http.ResponseWriter, r *http.Request, id string) {
 		s.fail(w, r, 400, "api.invalid_status", "Runtime status is invalid or exceeds its bounds")
 		return
 	}
+	if (in.Phase == "Suspending" || in.Phase == "Sleeping" || in.Phase == "Waking") && len(st.URLs) > 0 {
+		s.fail(w, r, 400, "api.invalid_status", "Only publish routes after wake completes")
+		return
+	}
 	for _, u := range st.URLs {
 		parsed, err := url.Parse(u.URL)
 		if len(u.URL) > 2048 || !dnsID.MatchString(u.Service) || err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" {
@@ -323,7 +327,7 @@ func (s *Server) PushStatus(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if st.Operation != nil {
 		op := st.Operation
-		if op.Generation < 1 || op.Generation > in.Generation || op.ResetNonce < 0 || op.Attempts < 0 || (op.Type != v1alpha1.OperationApply && op.Type != v1alpha1.OperationReset && op.Type != v1alpha1.OperationDestroy) || (op.Result != v1alpha1.ResultQueued && op.Result != v1alpha1.ResultRunning && op.Result != v1alpha1.ResultSucceeded && op.Result != v1alpha1.ResultFailed && op.Result != v1alpha1.ResultCancelled && op.Result != v1alpha1.ResultInterrupted) {
+		if op.Generation < 1 || op.Generation > in.Generation || op.ResetNonce < 0 || op.Attempts < 0 || (op.Type != v1alpha1.OperationApply && op.Type != v1alpha1.OperationReset && op.Type != v1alpha1.OperationSleep && op.Type != v1alpha1.OperationWake && op.Type != v1alpha1.OperationDestroy) || (op.Result != v1alpha1.ResultQueued && op.Result != v1alpha1.ResultRunning && op.Result != v1alpha1.ResultSucceeded && op.Result != v1alpha1.ResultFailed && op.Result != v1alpha1.ResultCancelled && op.Result != v1alpha1.ResultInterrupted) {
 			s.fail(w, r, 400, "api.invalid_status", "Runtime operation is invalid")
 			return
 		}

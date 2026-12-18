@@ -133,7 +133,7 @@ make e2e-agent      # P3 exit criteria: the agent on kind, agent kills, sweeper
 make e2e-diagnose   # P4 exit criteria: all 15 failure scenarios, check each diagnosis
 make build-control  # API, operator, orchestrator and Lambda binaries
 make test-integration # restricted PostgreSQL, ephemeral Redis and real LocalStack FIFO
-make e2e-control    # P5 API-only lifecycle, two-replica agent and recovery on kind
+make e2e-control    # connected lifecycle, sleep, wake, usage, budget admission and recovery on kind
 make generate-api generate-sql # regenerate HTTP and database contracts
 ```
 
@@ -157,6 +157,7 @@ browser checks and hosting notes.
 - [Backend design](docs/backend-design.md)
 - [Phases and implementation plan](docs/phases.md)
 - [Control plane and agent setup](docs/control-plane.md)
+- [Expiry, idle detection, sleep, wake, usage and budget controls](docs/lifecycle.md)
 - [Own GitHub App setup and live acceptance](docs/github-app-setup.md)
 - [P5/P6 completion review](docs/phase5-6-completion-review.md)
 - [heimdall.yaml reference](docs/config-reference.md)

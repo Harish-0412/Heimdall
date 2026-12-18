@@ -40,6 +40,9 @@ source:
     allowLocalHTTP: false
     registryPlainHTTP: false
     dockerConfig: ""
+    # Optional trusted Prometheus origin for complete one-minute activity
+    # windows. Empty disables the collector. See docs/lifecycle.md.
+    activityPrometheusURL: ""
 
 # The cluster, as previews see it (docs/rendering.md, "Platform settings").
 platform:

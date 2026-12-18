@@ -379,6 +379,11 @@ func TestCommandsUseCurrentCommentAndPermission(t *testing.T) {
 	}{
 		{"scenario maintainer", "/heimdall scenario catalog-cache", "write", true},
 		{"scenario denied", "/heimdall scenario catalog-cache", "read", false},
+		{"sleep", "/heimdall sleep", "write", true},
+		{"wake", "/heimdall wake", "maintain", true},
+		{"sleep denied", "/heimdall sleep", "read", false},
+		{"wake denied", "/heimdall wake", "triage", false},
+		{"sleep arguments", "/heimdall sleep 1h", "admin", false},
 		{"scenario missing", "/heimdall scenario", "write", false},
 		{"scenario command", "/heimdall scenario catalog-cache extra", "admin", false},
 		{"scenario invalid", "/heimdall scenario OTHER", "admin", false},
@@ -406,8 +411,8 @@ func TestCommandsUseCurrentCommentAndPermission(t *testing.T) {
 		})
 	}
 }
-func TestResetCommandsRefuseAnOlderRevision(t *testing.T) {
-	for _, body := range []string{"/heimdall reset", "/heimdall scenario catalog-cache"} {
+func TestRuntimeCommandsRefuseAnOlderRevision(t *testing.T) {
+	for _, body := range []string{"/heimdall reset", "/heimdall scenario catalog-cache", "/heimdall sleep", "/heimdall wake"} {
 		t.Run(body, func(t *testing.T) {
 			s, m, g := setup(t)
 			if _, err := s.observe(t.Context(), principal("tenant", "test"), m.repo, 101, "", ""); err != nil {
@@ -594,6 +599,26 @@ func TestPresentationNeverIncludesRawLogs(t *testing.T) {
 	}
 }
 
+func TestExpiryWarningFollowsDeadline(t *testing.T) {
+	_, m, _ := setup(t)
+	at := time.Now().Add(time.Hour)
+	e := domain.Environment{ID: "test", Commit: testHead, Generation: 1, Phase: "Ready", DesiredState: "Running", BuildState: "ready", ExpiresAt: at, ExpiryWarnedFor: &at}
+	body, check := Presentation(m.repo, e)
+	if !strings.Contains(body, "Expiry warning") || !strings.Contains(body, "/heimdall extend 2h") || !strings.Contains(check.Output.Summary, "Expiry warning") {
+		t.Fatal("deadline missing from check or comment")
+	}
+	e.ExpiresAt = at.Add(6 * time.Hour)
+	body, _ = Presentation(m.repo, e)
+	if strings.Contains(body, "Expiry warning") {
+		t.Fatal("warning survived extension")
+	}
+	e.ExpiresAt, e.DesiredState, e.Phase = at, "Destroyed", "Destroying"
+	body, _ = Presentation(m.repo, e)
+	if strings.Contains(body, "Expiry warning") {
+		t.Fatal("deletion still advertises warning")
+	}
+}
+
 func TestNarrowPRFitsTightenedPolicyEvenWhenBaselineExceedsIt(t *testing.T) {
 	for _, cpu := range []string{"200m", "300m"} {
 		t.Run(cpu, func(t *testing.T) {
@@ -616,3 +641,26 @@ func TestNarrowPRFitsTightenedPolicyEvenWhenBaselineExceedsIt(t *testing.T) {
 }
 
 var _ http.Handler = (&Service{}).BuildHandler()
+
+func TestPowerPresentationOnlyPublishesUsableActionsAndLinks(t *testing.T) {
+	e := domain.Environment{BuildState: "ready", DesiredState: "Sleeping", Phase: "Sleeping", Commit: testHead,
+		Generation: 3, ResetNonce: 1, Status: json.RawMessage(`{"urls":[{"service":"web","url":"https://paused.preview.test"}]}`)}
+	check := func(conclusion, action string) {
+		t.Helper()
+		body, update := Presentation(domain.Repository{}, e)
+		if update.DetailsURL != "" || strings.Contains(body, "paused.preview.test") ||
+			strings.Contains(body, "/heimdall retry") || strings.Contains(body, "/heimdall reset") ||
+			strings.Contains(body, "Reset #") || !strings.Contains(body, action) ||
+			update.Conclusion != conclusion || update.Output.Summary != body {
+			t.Fatalf("unsafe power presentation: %+v", update)
+		}
+	}
+	check("neutral", "/heimdall wake")
+	e.Phase = "Suspending"
+	check("", "Wait for sleep")
+	e.DesiredState, e.Phase, e.Generation = "Running", "Waking", 4
+	e.Spec = json.RawMessage(`{"deploymentGeneration":1,"resume":true}`)
+	check("", "Restoring application replicas")
+	e.Phase = "Failed"
+	check("failure", "/heimdall wake")
+}

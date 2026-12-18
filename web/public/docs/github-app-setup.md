@@ -281,6 +281,17 @@ and acceptance timestamps in the phase completion review. The
 [December 2026 results](p6-live-acceptance.md) show the live GitHub tests,
 the isolated registry boundary and the fork coverage from automated tests.
 
+## Sleep and wake from a pull request
+
+On an open PR with a ready deployment, a maintainer with write access can
+comment `/heimdall sleep`. Confirm the check becomes neutral and that
+links disappear while managed data stays online. Comment `/heimdall wake`
+and wait for Ready and restored URLs. Both commands check the current
+head. Wake must fit the tenant's resource quotas and budget. A new push
+can supersede the preview. Expiry and PR closure still trigger cleanup.
+See [lifecycle operations](lifecycle.md) for idle detection, recovery and
+costs during sleep.
+
 ## Rotation and recovery
 
 Replace the private-key file and restart the orchestrator when rotating an App

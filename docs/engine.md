@@ -41,6 +41,8 @@ heimdall status --state .heimdall/pr184.json --allow-context kind-heimdall
 heimdall diagnose --state .heimdall/pr184.json --allow-context kind-heimdall
 heimdall logs --state .heimdall/pr184.json --allow-context kind-heimdall --workload api
 heimdall reset --state .heimdall/pr184.json --allow-context kind-heimdall --nonce 1
+heimdall sleep --state .heimdall/pr184.json --allow-context kind-heimdall
+heimdall wake --state .heimdall/pr184.json --allow-context kind-heimdall
 heimdall down --state .heimdall/pr184.json --allow-context kind-heimdall
 ```
 

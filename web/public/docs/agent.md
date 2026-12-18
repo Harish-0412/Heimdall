@@ -48,22 +48,28 @@ acme-shopflow-pr184   Ready          1            1          https://pr184-shopf
 | Field | Meaning |
 |---|---|
 | `tenant`, `repository`, `pullRequest`, `environmentID`, `urlSuffix` | Identity; **immutable** |
-| `commit`, `owner`, `expiresAt` | Metadata (TTL enforcement arrives in P8) |
+| `commit`, `owner`, `expiresAt` | Connected previews follow the [control-plane deadline](lifecycle.md#automatic-expiry), including during sleep. |
 | `generation` | Deployment generation ([ADR 0005](adr/0005-sources-of-truth-and-generation-fencing.md)). Never decreases; must increase whenever `commit`, `config`, `images` or `data` change. The API server enforces both (CEL) |
 | `config.inline` + `config.sha256` | The `heimdall.yaml`, and its SHA-256 (a mismatch is rejected) |
 | `images` | Workload to digest-pinned image |
 | `data` | Optional operator-approved, sanitised import from a ConfigMap in the agent's namespace ([ADR 0009](adr/0009-local-engine-and-data-provenance.md)) |
-| `desiredState` | `Running` or `Destroyed`. `Sleeping` is rejected until P8 |
+| `desiredState` | `Running`, `Sleeping` or `Destroyed`. Sleep retains managed dependencies and withdraws application routes. |
 | `resetNonce` | Monotonic reset request number. A completed nonce represents one execution. |
 | `scenario` | Optional declared recipe to prepare and verify during this reset. |
-| `deploymentGeneration` | Set by connected control-plane intent to the original deployment for an in-place reset. An equal generation on a new deployment prevents a historical nonce from running again. Omit for direct cluster manifests. |
+| `deploymentGeneration` | Physical generation used for reset, sleep or wake. Equal to the new generation when carrying forward a historical nonce on redeploy. |
+| `resume` | Set to true with `Running`, a new logical generation and an earlier deployment generation to wake the existing app. Sleep and wake exclude a scenario. |
+
+See [lifecycle operations](lifecycle.md) for the manual commands, rollout
+order, usage estimates and optional `source.controlPlane.activityPrometheusURL`.
+API-connected agents submit complete activity windows. Cluster-only agents
+have no control-plane idle timer.
 
 `status` is the agent's record and only the agent may write it (admission
 policy):
 
 | Field | Meaning |
 |---|---|
-| `phase` | `Pending`, `Queued`, `Provisioning`, `Ready`, `Degraded`, `Resetting`, `Failed`, `Destroying`, `Destroyed` |
+| `phase` | `Pending`, `Queued`, `Provisioning`, `Ready`, `Degraded`, `Resetting`, `Suspending`, `Sleeping`, `Waking`, `Failed`, `Destroying`, `Destroyed` |
 | `conditions` | `Ready`, `Progressing`, and one per stage: `GuardrailsReady`, `DependenciesReady`, `BaselineDatabaseReady`, `ApplicationReady`, `SmokeTestsPassed` |
 | `observedGeneration`, `deployedGeneration`, `completedResetNonce` | What the agent has seen and what is actually deployed |
 | `operation` | The current or last operation: type, generation, result, attempts, `retryAfter` |
@@ -75,11 +81,10 @@ policy):
 
 ## How it behaves
 
-- **Level-triggered.** Each reconcile compares `spec` with `status` and starts
-  at most one operation: destroy if deleting or `Destroyed`; apply if the
-  deployed generation is behind, the environment is `Degraded`, or an apply of
-  this generation did not finish; reset if the nonce is ahead. The engine is
-  idempotent, so re-running an operation is always safe.
+- **Level-triggered.** Each reconcile compares `spec` with `status`.
+  Deletion takes priority. A sleep or resume intent acts on the existing
+  deployment and preserves the completed nonce. Other intents drive a
+  deployment or reset. Only one operation runs per environment.
 - **Never blocks.** Operations run in the background with a concurrency limit
   (`operations.maxConcurrent`); their progress is streamed into `status.steps`
   and the stage conditions as it happens.
@@ -96,9 +101,10 @@ policy):
   `operations.maxBackoff`). Failures that need new input (an invalid config, a
   failed migration, a missing image) are terminal for that generation: the
   environment stays `Failed` with the code until the spec changes.
-- **Self-healing.** Ready environments are re-checked every
-  `operations.resyncInterval`; missing or unready workloads make it `Degraded`
-  and the same generation is re-applied.
+- **Self-healing.** The agent rechecks Ready and Sleeping environments
+  every `operations.resyncInterval`. It repairs unhealthy active workloads.
+  If an application replica or intended route reappears during sleep, the
+  agent repeats the fenced sleep operation at the original generation.
 - **Crash-safe.** An operation the agent did not see finish (it was killed,
   or lost leadership) is marked `Interrupted` and resumed. If the dead
   agent's journal lease still holds the environment, the agent waits for it to
@@ -114,8 +120,9 @@ policy):
 |---|---|---|
 | `cluster` (default) | The PreviewEnvironment objects | You (`kubectl apply`, GitOps) |
 | `configmap` | A `DesiredState` document in a ConfigMap | The agent, by server-side apply, labelled `heimdall.dev/source=configmap`. Everyone else is denied (admission policy) |
+| `api` | Tenant-scoped desired state from the control plane | The enrolled agent projects and reports the current generation. |
 
-P5 replaces both with the control plane's API, behind the same interface.
+Use `source.type: api` to select the [connected control plane](control-plane.md) instead.
 
 ```yaml
 apiVersion: heimdall.dev/v1alpha1
@@ -178,6 +185,7 @@ observably enforced (chart README, "Admission policies").
 | `heimdall_agent_source_up`, `_environments`, `_failures_total` | Desired-state source |
 | `heimdall_agent_sweeper_passes_total{result}`, `heimdall_agent_sweeper_orphans_total{action}` | Sweeper |
 | `heimdall_agent_admission_policy_enforced` | 1 once the policy is enforced |
+| `heimdall_agent_activity_windows_total{result}` | [Activity reporting outcomes](lifecycle.md#activity-signals) when automatic sleep telemetry is configured. |
 
 Logs are JSON (`logLevel`); every reconcile line carries tenant, repo, PR,
 environment id and generation. Events on each PreviewEnvironment: `Started`,

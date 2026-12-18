@@ -229,6 +229,9 @@ func (e *Engine) Status(ctx context.Context, spec Spec) (*Status, error) {
 	}
 	result.Generation = rec.Generation
 	result.Phase = rec.Phase
+	if rec.Phase != "ready" {
+		result.URLs = nil
+	}
 	result.Events = rec.Events
 	result.Reset = rec.Reset
 	if rec.Operation == "reset" && !rec.ResetComplete {
@@ -249,8 +252,31 @@ func (e *Engine) Status(ctx context.Context, spec Spec) (*Status, error) {
 				code = errorCode(err)
 			}
 			result.Objects = append(result.Objects, ObjectStatus{r.Kind, items[i].GetName(), ready, code})
+			if result.Phase == "sleeping" && r == deployments {
+				component := items[i].GetLabels()["app.kubernetes.io/component"]
+				if (component == "service" || component == "worker") &&
+					(number(&items[i], "spec", "replicas") != 0 || number(&items[i], "status", "replicas") != 0) {
+					result.Phase = "degraded"
+				}
+			}
 			if !ready && result.Phase == "ready" && r.Kind != "Job" {
 				result.Phase = "degraded"
+			}
+		}
+	}
+	if result.Phase == "sleeping" {
+		// A gateway route can reappear independently of pod scale. Only
+		// check intended route names. Sleep revalidates ownership before
+		// withdrawing any of them.
+		for _, obj := range p.Objects() {
+			if obj.GetObjectKind().GroupVersionKind().Kind != "HTTPRoute" {
+				continue
+			}
+			if _, err = e.cluster.Get(ctx, httpRoutes, p.Namespace, obj.GetName()); err == nil {
+				result.Phase = "degraded"
+				break
+			} else if !apierrors.IsNotFound(err) {
+				return nil, err
 			}
 		}
 	}

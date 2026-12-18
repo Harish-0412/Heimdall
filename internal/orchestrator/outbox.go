@@ -242,7 +242,7 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Heimdall Preview\n\n%s · generation %d · commit `%s`\n\n", state, e.Generation, e.Commit)
-	if spec := e.ResetSpec(); e.ResetNonce > 0 && spec.DeploymentGeneration < e.Generation && e.DesiredState == "Running" && e.BuildState == "ready" {
+	if spec := e.ResetSpec(); e.ResetNonce > 0 && !spec.Resume && spec.DeploymentGeneration < e.Generation && e.DesiredState == "Running" && e.BuildState == "ready" {
 		fmt.Fprintf(&b, "Reset #%d · baseline generation %d", e.ResetNonce, spec.DeploymentGeneration)
 		if config.ValidScenarioName(spec.Scenario) {
 			fmt.Fprintf(&b, " · QA scenario `%s`", spec.Scenario)
@@ -251,6 +251,8 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	}
 	if e.DesiredState == "Destroyed" {
 		b.WriteString("Preview cleanup is complete when the status is Destroyed.\n\n")
+	} else if e.ExpiryWarnedFor != nil && e.ExpiryWarnedFor.Equal(e.ExpiresAt) {
+		b.WriteString("**Expiry warning** · This preview is scheduled for automatic cleanup within four hours. A maintainer can use `/heimdall extend 2h`.\n\n")
 	}
 	type endpoint struct {
 		Service string `json:"service"`
@@ -284,7 +286,28 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 			fmt.Fprintf(&b, "- Diagnosis: `%s`. See the environment timeline for its redacted details.\n", d.Code)
 		}
 	}
-	fmt.Fprintf(&b, "\nExpires: %s\n\nCommands for maintainers: `/heimdall reset`, `/heimdall scenario NAME`, `/heimdall retry`, `/heimdall extend 2h`, `/heimdall delete`.\n", e.ExpiresAt.UTC().Format(time.RFC3339))
+	switch {
+	case e.DesiredState == "Sleeping":
+		b.WriteString("Managed data stays online and continues to incur costs. ")
+		if e.Phase == "Suspending" {
+			b.WriteString("Wait for sleep to finish before waking this preview.\n")
+		} else {
+			b.WriteString("Use `/heimdall wake` to resume the app before expiry.\n")
+		}
+	case e.Phase == "Waking":
+		b.WriteString("Restoring application replicas. Links return after readiness checks.\n")
+	case e.DesiredState == "Running" && e.Phase == "Failed" && e.ResetSpec().Resume:
+		b.WriteString("Resolve the wake failure and use `/heimdall wake` again. The same deployment and data will be used.\n")
+	case e.DesiredState == "Running" && e.BuildState == "ready":
+		if e.Phase == "Ready" {
+			b.WriteString("Maintainers can pause the app with `/heimdall sleep`.\n")
+		}
+		b.WriteString("Deployment commands include `/heimdall reset`, `/heimdall scenario NAME` and `/heimdall retry`.\n")
+	}
+	fmt.Fprintf(&b, "\nExpires: %s\n", e.ExpiresAt.UTC().Format(time.RFC3339))
+	if e.DesiredState != "Destroyed" {
+		b.WriteString("Maintainers can use `/heimdall extend 2h` or `/heimdall delete`.\n")
+	}
 	u := githubapp.CheckUpdate{Name: "Heimdall Preview", HeadSHA: e.Commit, ExternalID: checkExternal(e), DetailsURL: detailsURL, Status: "in_progress"}
 	u.Output.Title = "Heimdall Preview: " + state
 	u.Output.Summary = b.String()
@@ -295,7 +318,7 @@ func Presentation(repo domain.Repository, e domain.Environment) (string, githuba
 	case e.Phase == "Failed" || e.BuildState == "refused":
 		u.Status = "completed"
 		u.Conclusion = "failure"
-	case e.Phase == "Destroyed":
+	case e.Phase == "Destroyed" || e.Phase == "Sleeping":
 		u.Status = "completed"
 		u.Conclusion = "neutral"
 	}

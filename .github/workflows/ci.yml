@@ -92,8 +92,8 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - name: Exercise reset history, role checks, idempotency and tenant isolation
-        run: go test -tags=integration -race -count=1 -timeout 15m ./internal/store ./internal/controlapi
+      - name: Exercise reset history, lifecycle deadlines, tenant isolation and FIFO replay
+        run: go test -tags=integration -race -count=1 -timeout 15m ./internal/store ./internal/controlapi ./internal/orchestrator
 
   dashboard:
     runs-on: ubuntu-latest

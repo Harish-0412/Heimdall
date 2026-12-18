@@ -252,8 +252,8 @@ time-to-ready SLO.
   agent's own strict parser (`--check-config`) in `make helm-lint`.
 - CRD `PreviewEnvironment` (`heimdall.dev/v1alpha1`): the spec carries the
   inline config with its SHA-256, digest-pinned images, identity, explicit
-  `generation`, `desiredState: Running | Destroyed` (`Sleeping` rejected until
-  P8) and `resetNonce`. CEL rules: immutable identity, `generation` and
+  `generation`, `desiredState: Running | Sleeping | Destroyed` and
+  `resetNonce`. CEL enforces immutable identity. Both `generation` and
   `resetNonce` never decrease, changed inputs need a higher generation. Status:
   phase, per-stage conditions, URLs, observed/deployed generation, operation,
   steps, last error (code + message). `heimdall manifest` prints a
@@ -290,7 +290,7 @@ time-to-ready SLO.
   Degraded self-heal, guard, invalid spec; CRD CEL rules; syncer; sweeper
   (including source unreachable); webhook and certificates.
 - kind, real agent image and chart (`make e2e-agent`): admission
-  rejections (invalid config, digest mismatch, unpinned image, `Sleeping`);
+  rejections for invalid config, digest mismatch, unpinned images and invalid sleep or resume intent,
   kubectl apply → Ready, rollout with pruning of the old generation, reset,
   delete → namespace gone; status writes by anyone else denied; N+1 cancels N;
   the leader killed (SIGKILL and pod deletion, alternating) in each of the
@@ -311,8 +311,8 @@ guaranteed cleanup (ADR 0004/0005).
   `charts/heimdall-agent`.
 - CRD `PreviewEnvironment` (`heimdall.dev/v1alpha1`):
   - `spec`: tenant, repo, PR, sha, **generation**, config bundle digest, image
-    digests, expiry, `desiredState: running | destroyed`, `resetNonce`.
-    (`sleeping` is **not** accepted until P8; the API returns `not supported`.)
+    digests, expiry, `desiredState: Running | Sleeping | Destroyed`, `resetNonce`,
+    `deploymentGeneration` and `resume`.
   - `status`: phase, per-stage conditions, URLs, `observedGeneration`, last error
     (code + message).
 - **Pluggable `DesiredStateSource`:** in P3 it is a local file / `kubectl apply`;
@@ -591,28 +591,29 @@ private URL redirects to login; non-members are denied.
 
 ## P8 - Lifecycle, quotas and cost
 
-**Scope**
-- TTL enforcement, expiry warnings (T-4h) on the PR, `/heimdall extend`
-  (authorised, bounded by policy).
-- **Manual sleep/wake first (revised):** `sleep` scales workloads to zero and keeps
-  PVCs; `wake` restores them. **Automatic wake-on-request (KEDA HTTP add-on or a
-  gateway holding requests) moves to a later phase** after the core flow is
-  reliable.
-- Quotas at namespace (ResourceQuota), tenant (environments, CPU, memory, DB GB;
-  enforced at API and admission) and cluster level (capacity-aware, queue rather
-  than fail).
-- **Metering as estimated allocation cost (revised):** the report is labelled
-  "estimated". Model = resource requests × time, plus storage, plus an apportioned
-  share of fixed cluster costs (control plane, NAT, LB) and node cost; it does not
-  claim to be an invoice. Grouped by tenant / repo / PR.
-- Karpenter with spot for the preview pool, consolidation on, node TTL; log
-  retention via S3 lifecycle rules.
+[Operations, rollout and acceptance checklist](lifecycle.md)
 
-**Tests:** fake clock for TTL/sleep; quota admission tests; metering accuracy
-against synthetic workloads.
+- Durable expiry uses the database clock, one warning per deadline within
+  four hours of expiry, bounded extensions and audited cleanup on PR close
+  or expiry. Concurrent agents and API replicas can recover after an outage.
+- Sleep closes routes and stops application services and workers while
+  retaining managed data. Manual wake restores that deployment. Optional
+  idle sleep needs continuous verified traffic, jobs and queue observations.
+- Namespace ResourceQuota and tenant environment, CPU, memory and storage
+  limits restrict allocations. Transactions serialize new reservations.
+  Administrators can also observe or enforce a monthly budget.
+- The dashboard and API estimate allocation cost per tenant, repository
+  and PR using requests, storage hours and apportioned cluster and node
+  rates. Sleeping and released reservations change on agent acknowledgment.
 
-**Exit criteria:** an environment sleeps and wakes on command, expires on
-schedule with a warning, and the usage report matches the model within tolerance.
+**Verification** includes concurrent PostgreSQL admission and extension
+tests, deterministic activity and cost intervals, Kubernetes failure
+recovery, connected sleep and wake, and desktop and mobile budget flows.
+
+**Follow-up infrastructure work** includes capacity-aware cluster queuing,
+Karpenter spot pools with consolidation and node lifetime controls, and S3
+log retention alongside the P9 infrastructure. Automatic wake on request
+is scheduled for P12.
 
 ---
 
@@ -725,7 +726,7 @@ per-tenant clusters, LLM-assisted diagnosis.
 | 10 | Database baseline → clone; reset suspends workloads first | P2 | Reset raced with connected pods |
 | 11 | Force-cleanup is audited break-glass only | P2 | Silent force-delete leaks resources and loses evidence |
 | 12 | Sweeper: grace + second pass + authoritative source, else no-op; dry-run | P3 | Temporary outages must not delete live environments |
-| 13 | `sleeping` rejected until P8; manual sleep first, auto-wake later | P3, P8 | Don't ship a state we can't honour; KEDA is heavy |
+| 13 | Manual wake in P8, automatic wake on request in P12 | P3, P8 | Don't ship a state we can't honour; KEDA is heavy |
 | 14 | Redaction by known values first, patterns second; logs stay in customer account | P4, P7 | Heuristics are unreliable; data minimisation |
 | 15 | Application DB role without BYPASSRLS, `FORCE RLS`, `SET LOCAL` tenant | P5 | RLS is easy to bypass accidentally |
 | 16 | Fork PRs disabled in MVP; slash commands authorised via repo permission | P6 | A label or a comment is not authorisation |

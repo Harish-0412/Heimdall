@@ -291,6 +291,6 @@ var fieldDocs = map[string]string{
 	"SmokeTest.timeout": "At most 10m. Default: 2m.",
 
 	"Preview.ttl":        "How long the environment lives, for example 48h or 2d. Default: 48h.",
-	"Preview.sleepAfter": "Scale to zero after this much inactivity: at least 10m, and shorter than ttl.",
+	"Preview.sleepAfter": "Stop services and workers after verified inactivity. Managed data stays online. Requires connected activity reporting. Use at least 10m and less than ttl.",
 	"Preview.visibility": "Who may open the preview: private (default), org or public.",
 }

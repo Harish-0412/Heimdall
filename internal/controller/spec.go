@@ -79,8 +79,12 @@ func (b SpecBuilder) Build(ctx context.Context, pe *v1alpha1.PreviewEnvironment)
 		return engine.Spec{}, diags, failf(CodeConfigInvalid, false, "no default-branch baseline or explicit maintainer approval")
 	}
 	generation := s.Generation
+	power := s.DesiredState == v1alpha1.DesiredSleeping || s.Resume
+	if power && (s.DeploymentGeneration < 1 || s.DeploymentGeneration >= s.Generation || s.Scenario != "" || s.Resume && s.DesiredState != v1alpha1.DesiredRunning) {
+		return engine.Spec{}, diags, failf(CodeConfigInvalid, false, "sleep and wake require an existing deployment and no scenario")
+	}
 	if s.DeploymentGeneration != 0 {
-		if s.DeploymentGeneration < 1 || s.DeploymentGeneration > s.Generation || (s.DeploymentGeneration < s.Generation && s.ResetNonce < 1) {
+		if s.DeploymentGeneration < 1 || s.DeploymentGeneration > s.Generation || (s.DeploymentGeneration < s.Generation && s.ResetNonce < 1 && !power) {
 			return engine.Spec{}, diags, failf(CodeConfigInvalid, false, "invalid reset deployment generation")
 		}
 		generation = s.DeploymentGeneration
