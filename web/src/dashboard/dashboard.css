@@ -79,6 +79,9 @@ body:has(.flight-deck) {
   z-index: 100;
   border-radius: 8px;
 }
+.fd-skip:not(:focus) {
+  clip-path: inset(50%);
+}
 .fd-skip:focus {
   top: 10px;
 }

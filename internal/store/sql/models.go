@@ -204,6 +204,8 @@ type HeimdallQuota struct {
 	MaxCpuMilli     int32       `json:"max_cpu_milli"`
 	MaxMemoryMi     int32       `json:"max_memory_mi"`
 	MaxStorageMi    int32       `json:"max_storage_mi"`
+	BudgetVersion   int64       `json:"budget_version"`
+	CostSettings    []byte      `json:"cost_settings"`
 }
 
 type HeimdallRepository struct {
@@ -252,13 +254,15 @@ type HeimdallTenantRoute struct {
 }
 
 type HeimdallUsageSample struct {
-	ID            int64              `json:"id"`
-	TenantID      pgtype.UUID        `json:"tenant_id"`
-	EnvironmentID string             `json:"environment_id"`
-	CpuMilli      int32              `json:"cpu_milli"`
-	MemoryMi      int32              `json:"memory_mi"`
-	StorageMi     int32              `json:"storage_mi"`
-	SampledAt     pgtype.Timestamptz `json:"sampled_at"`
+	ID              int64              `json:"id"`
+	TenantID        pgtype.UUID        `json:"tenant_id"`
+	EnvironmentID   string             `json:"environment_id"`
+	CpuMilli        int32              `json:"cpu_milli"`
+	MemoryMi        int32              `json:"memory_mi"`
+	StorageMi       int32              `json:"storage_mi"`
+	SampledAt       pgtype.Timestamptz `json:"sampled_at"`
+	AllocationState string             `json:"allocation_state"`
+	Generation      pgtype.Int8        `json:"generation"`
 }
 
 type HeimdallWebhookDelivery struct {

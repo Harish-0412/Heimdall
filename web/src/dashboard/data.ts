@@ -571,6 +571,139 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const rateKeys = [
+  "cpuMicrosPerCoreHour",
+  "memoryMicrosPerGiBHour",
+  "storageMicrosPerGiBHour",
+  "clusterMicrosPerHour",
+  "nodeMicrosPerHour",
+] as const;
+const quotaKeys = [
+  "maxEnvironments",
+  "maxCpuMilli",
+  "maxMemoryMi",
+  "maxStorageMi",
+] as const;
+const totalKeys = [
+  "runningHours",
+  "sleepingHours",
+  "unknownHours",
+  "cpuCoreHours",
+  "memoryGiBHours",
+  "storageGiBHours",
+  "computeUSD",
+  "storageUSD",
+  "clusterUSD",
+  "nodesUSD",
+  "estimatedUSD",
+  "hourlyUSD",
+] as const;
+const budgetStates = [
+  "unpriced",
+  "unlimited",
+  "healthy",
+  "warning",
+  "projected",
+  "exceeded",
+  "incomplete",
+] as const;
+export type Rates = Record<(typeof rateKeys)[number], number>;
+export type Quotas = Record<(typeof quotaKeys)[number], number>;
+export type UsageTotals = Record<(typeof totalKeys)[number], number>;
+export interface Budget {
+  version: number;
+  mode: "observe" | "enforce";
+  monthlyLimitCents: number;
+  alertPercent: number;
+  rates: Rates;
+  quota: Quotas;
+}
+interface Allocation {
+  cpuMilli: number;
+  memoryMi: number;
+  storageMi: number;
+}
+export interface UsageItem extends UsageTotals {
+  environmentID: string;
+  repositoryID: string;
+  repository: string;
+  pullRequest: number;
+  clusterID: string;
+  state: "running" | "released" | "sleeping" | "unknown";
+  allocation: Allocation;
+}
+export interface UsageReport {
+  tenantID: string;
+  month: string;
+  from: string;
+  through: string;
+  canEdit: boolean;
+  budget: Budget;
+  totals: UsageTotals;
+  allocation: Allocation;
+  items: UsageItem[];
+  projectedUSD: number;
+  status: (typeof budgetStates)[number];
+  unmetered: number;
+}
+function isBudget(value: unknown): value is Budget {
+  if (!object(value)) return false;
+  const { quota, rates } = value;
+  return (
+    integer(value.version) &&
+    value.version !== 0 &&
+    (value.mode === "observe" || value.mode === "enforce") &&
+    integer(value.monthlyLimitCents) &&
+    integer(value.alertPercent) &&
+    object(rates) &&
+    rateKeys.every((k) => integer(rates[k])) &&
+    object(quota) &&
+    quotaKeys.every((k) => integer(quota[k]) && quota[k] !== 0)
+  );
+}
+const nonNegative = (n: unknown) =>
+  typeof n === "number" && Number.isFinite(n) && n >= 0;
+const isAllocation = (v: unknown) =>
+  object(v) &&
+  ["cpuMilli", "memoryMi", "storageMi"].every((k) => integer(v[k]));
+const isTotals = (v: unknown) =>
+  object(v) && totalKeys.every((k) => nonNegative(v[k]));
+function isUsage(value: unknown): value is UsageReport {
+  return (
+    object(value) &&
+    string(value.tenantID) &&
+    typeof value.month === "string" &&
+    /^\d{4}-(0[1-9]|1[0-2])$/.test(value.month) &&
+    date(value.from) &&
+    date(value.through) &&
+    boolean(value.canEdit) &&
+    isBudget(value.budget) &&
+    isTotals(value.totals) &&
+    isAllocation(value.allocation) &&
+    nonNegative(value.projectedUSD) &&
+    integer(value.unmetered) &&
+    budgetStates.some((s) => s === value.status) &&
+    Array.isArray(value.items) &&
+    value.items.every(
+      (item: unknown) =>
+        object(item) &&
+        requiredStrings(item, [
+          "environmentID",
+          "repositoryID",
+          "repository",
+          "clusterID",
+          "state",
+        ]) &&
+        ["running", "released", "sleeping", "unknown"].includes(
+          String(item.state),
+        ) &&
+        integer(item.pullRequest) &&
+        isAllocation(item.allocation) &&
+        isTotals(item),
+    )
+  );
+}
+
 export class DashboardAPI {
   private readonly token: string;
 
@@ -654,6 +787,24 @@ export class DashboardAPI {
     }
   }
 
+  async usage(month?: string, signal?: AbortSignal): Promise<UsageReport> {
+    const response = await this.request(
+      "/usage" + (month ? "?month=" + encodeURIComponent(month) : ""),
+      { signal },
+    );
+    if (!isUsage(response) || (month && response.month !== month))
+      throw invalidResponse();
+    return response;
+  }
+  async setBudget(budget: Budget): Promise<Budget> {
+    const response = await this.request("/budget", {
+      method: "PUT",
+      body: JSON.stringify(budget),
+    });
+    if (!isBudget(response) || response.version <= budget.version)
+      throw invalidResponse();
+    return response;
+  }
   async environments(): Promise<Environment[]> {
     const all: Environment[] = [];
     const seen = new Set<string>();

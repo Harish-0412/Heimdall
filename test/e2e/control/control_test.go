@@ -30,6 +30,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/lifecycle"
 	"github.com/heimdall-dev/heimdall/internal/store"
 	"github.com/heimdall-dev/heimdall/internal/store/storetest"
+	"github.com/heimdall-dev/heimdall/internal/usage"
 	"github.com/jackc/pgx/v5"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -248,6 +249,11 @@ func TestControlPlaneExitCriteria(t *testing.T) {
 	time.Sleep(3 * time.Second) // Both webhook replicas pull the new policy.
 	two = e.action(two, "delete")
 	e.wait(two.Id, "Destroyed", two.Generation, 5*time.Minute)
+	var final usage.Report
+	e.request("GET", "/v1/usage", nil, "", 200, &final)
+	if final.Allocation.CPUMilli != 0 || final.Allocation.MemoryMi != 0 || final.Allocation.StorageMi != 0 || final.Totals.HourlyUSD != 0 {
+		t.Fatalf("charges remained after cleanup: %+v", final.Allocation)
+	}
 	policy.MaxServices = originalMaxServices
 	e.request("PUT", "/v1/policy", policy, "", 200, nil)
 	t.Log("durable expiry removed the first preview after the outage, the extended peer stayed Ready and manual cleanup succeeded after policy tightened")
@@ -558,7 +564,20 @@ func (e *live) verifyPeerIsolation(env gen.Environment, replay func()) {
 	e.t.Log("sleep removed application pods and routes, wake restored the order with the original notification timestamp")
 }
 
+func (e *live) reservation(id string) usage.Line {
+	var report usage.Report
+	e.request("GET", "/v1/usage", nil, "", 200, &report)
+	for _, line := range report.Items {
+		if line.EnvironmentID == id {
+			return line
+		}
+	}
+	e.t.Fatalf("missing reservation for %s", id)
+	return usage.Line{}
+}
+
 func (e *live) verifyPower(env gen.Environment, namespace string) {
+	running := e.reservation(env.Id)
 	ctx := e.t.Context()
 	identities := func(asleep bool) map[string]types.UID {
 		var pods corev1.PodList
@@ -607,8 +626,29 @@ func (e *live) verifyPower(env gen.Environment, namespace string) {
 	if len(bytes.TrimSpace(routes)) > 0 {
 		e.t.Fatalf("sleeping routes: %s", routes)
 	}
+	retained := e.reservation(env.Id)
+	if retained.State != usage.Sleeping || retained.Allocation.CPUMilli <= 0 || retained.Allocation.CPUMilli >= running.Allocation.CPUMilli ||
+		retained.Allocation.MemoryMi >= running.Allocation.MemoryMi || retained.Allocation.StorageMi == 0 || retained.Allocation.StorageMi != running.Allocation.StorageMi {
+		e.t.Fatalf("invalid sleeping allocation: %+v -> %+v", running.Allocation, retained.Allocation)
+	}
+	var original, applied usage.Budget
+	e.request("GET", "/v1/budget", nil, "", 200, &original)
+	limited := original
+	limited.MonthlyLimitCents, limited.Mode, limited.Rates.CPU = 1, usage.Enforce, 1_000_000
+	e.request("PUT", "/v1/budget", limited, "", 200, &applied)
+	var denial gen.Error
+	e.request("POST", "/v1/environments/"+env.Id+"/actions", gen.Action{Action: "wake", Version: asleep.Version}, "check-wake-cap", 409, &denial)
+	if denial.Code != "policy.budget_exceeded" || e.read(env.Id).Generation != asleep.Generation || e.reservation(env.Id).State != usage.Sleeping {
+		e.t.Fatalf("failed to block wake without side effects: %+v", denial)
+	}
+	original.Version = applied.Version
+	e.request("PUT", "/v1/budget", original, "", 200, nil)
 	wake := e.action(asleep, "wake")
 	awake := e.ready(env.Id, wake.Generation, 5*time.Minute)
+	if e.reservation(env.Id).Allocation != running.Allocation {
+		e.t.Fatal("wake lost the original reservation")
+	}
+	e.t.Log("retained data stayed metered, a capped wake was refused and the original reservation returned after authorized wake")
 	st = v1alpha1.PreviewEnvironmentStatus{}
 	e.must(json.Unmarshal(awake.Status, &st))
 	if len(st.URLs) == 0 || awake.Generation != env.Generation+2 || !awake.ExpiresAt.Equal(env.ExpiresAt) ||

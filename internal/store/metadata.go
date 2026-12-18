@@ -291,7 +291,7 @@ func (s *Store) SetQuota(ctx context.Context, p domain.Principal, q domain.Quota
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `UPDATE heimdall.quotas SET max_environments=$2,max_cpu_milli=$3,max_memory_mi=$4,max_storage_mi=$5 WHERE tenant_id=$1`, p.TenantID, q.MaxEnvironments, q.MaxCPUMilli, q.MaxMemoryMi, q.MaxStorageMi)
+	_, err = tx.Exec(ctx, `UPDATE heimdall.quotas SET max_environments=$2,max_cpu_milli=$3,max_memory_mi=$4,max_storage_mi=$5,budget_version=budget_version+1 WHERE tenant_id=$1`, p.TenantID, q.MaxEnvironments, q.MaxCPUMilli, q.MaxMemoryMi, q.MaxStorageMi)
 	if err != nil {
 		return err
 	}

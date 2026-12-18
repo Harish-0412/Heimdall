@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/heimdall-dev/heimdall/internal/domain"
+	"github.com/heimdall-dev/heimdall/internal/usage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -80,6 +81,11 @@ func actionSpec(e domain.Environment, action domain.Action, baseline int64) json
 	return raw(spec)
 }
 func deployment(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environment) error {
+	if e.BuildState == "ready" && e.DesiredState == "Running" && (e.Phase == "Pending" || e.Phase == "Waking") {
+		if err := admitAllocation(ctx, tx, p, e, true); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO heimdall.deployments(id,tenant_id,environment_id,generation,commit_sha,spec) VALUES($1,$2,$3,$4,$5,$6)`, uuid.NewString(), p.TenantID, e.ID, e.Generation, e.Commit, e.Spec)
 	return err
 }
@@ -324,6 +330,11 @@ func act(ctx context.Context, tx pgx.Tx, p domain.Principal, e domain.Environmen
 	if err != nil {
 		return e, err
 	}
+	if action.Kind == "extend" && !unbuilt {
+		if err = admitAllocation(ctx, tx, p, e, false); err != nil {
+			return e, err
+		}
+	}
 	if e.Generation != oldGeneration && !unbuilt {
 		if err = deployment(ctx, tx, p, e); err != nil {
 			return e, err
@@ -370,6 +381,11 @@ func (s *Store) DeployEnvironment(ctx context.Context, p domain.Principal, id st
 		return e, domain.ErrConflict
 	}
 	old := e.Version
+	if e.DesiredState == "Destroyed" {
+		if err = capacity(ctx, tx, p); err != nil {
+			return e, err
+		}
+	}
 	e.Generation++
 	e.Commit = input.Commit
 	e.Spec = input.Spec
@@ -518,11 +534,21 @@ func (s *Store) ReportStatus(ctx context.Context, p domain.Principal, id string,
 	}
 	old := e.Version
 	priorStatus := append(json.RawMessage(nil), e.Status...)
+	priorPhase := e.Phase
 	e.Phase = u.Phase
 	e.Status = u.Status
 	e, err = updateEnvironment(ctx, tx, e, old)
 	if err != nil {
 		return e, err
+	}
+	if priorPhase != e.Phase && (e.Phase == "Sleeping" || e.Phase == "Destroyed") {
+		state := usage.Sleeping
+		if e.Phase == "Destroyed" {
+			state = usage.Released
+		}
+		if err = appendAllocation(ctx, tx, e, state); err != nil {
+			return e, err
+		}
 	}
 	if err = event(ctx, tx, p, e, "status", map[string]any{"phase": u.Phase, "step": u.Step, "status": u.Status}, u.EventID); err != nil {
 		return e, err

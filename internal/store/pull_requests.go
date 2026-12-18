@@ -259,7 +259,12 @@ func (s *Store) CommitBuild(ctx context.Context, p domain.Principal, b domain.Bu
 	if err != nil {
 		return e, err
 	}
-	// Lock the environment before tenant_policy, matching actions and expiry.
+	// All allocating paths lock the environment, then quotas, then policy.
+	// In particular a concurrent create must not wait on a build holding
+	// tenant_policy while the build waits for the quota lock.
+	if _, err = readBudget(ctx, tx, p, true); err != nil {
+		return e, err
+	}
 	if b.PolicySHA256 != "" {
 		var locked string
 		if err = tx.QueryRow(ctx, `SELECT tenant_id::text FROM heimdall.tenant_policy WHERE tenant_id=$1 FOR UPDATE`, p.TenantID).Scan(&locked); err != nil {

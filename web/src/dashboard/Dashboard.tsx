@@ -11,6 +11,7 @@ import {
   ArrowUpRight,
   BookOpen,
   Box,
+  ChartPie,
   Check,
   ChevronDown,
   ChevronRight,
@@ -55,10 +56,17 @@ import {
   type Selection,
 } from "./data";
 import { LaunchDemo, Library, Onboarding } from "./Guide";
+import {
+  UsageView,
+  useUsage,
+  hourly,
+  hasBudgetAlert,
+  budgetMessage,
+} from "./Usage";
 import "./dashboard.css";
 import { Coverage, QAPanel, readRunLink, useResetHistory } from "./QA";
 
-type View = "overview" | "setup" | "docs" | "demo" | "connections";
+type View = "overview" | "setup" | "docs" | "demo" | "connections" | "usage";
 type DetailTab = "Overview" | "QA" | "Timeline" | "Logs";
 function errorMessage(error: unknown) {
   const message =
@@ -71,6 +79,7 @@ function errorMessage(error: unknown) {
 }
 const navigation = [
   { view: "overview", label: "Environments", icon: LayoutDashboard },
+  { view: "usage", label: "Usage & budget", icon: ChartPie },
   { view: "setup", label: "Getting started", icon: Rocket },
   { view: "connections", label: "Connections", icon: Network },
   { view: "docs", label: "Documentation", icon: BookOpen },
@@ -897,6 +906,11 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const cost = useUsage(
+    api,
+    environments[0]?.tenantID ?? clusters[0]?.tenantID,
+    updatedAt,
+  );
   const [connectOpen, setConnectOpen] = useState(() => Boolean(readRunLink()));
   const [token, setToken] = useState("");
   const [connectError, setConnectError] = useState("");
@@ -1182,6 +1196,7 @@ export default function Dashboard() {
       if (snapshot !== session.current) return;
       // An in-flight refresh must not overwrite the newer action response.
       latestRefresh.current++;
+      if (!sample) cost.reload();
       setLoading(false);
       setEnvironments((current) =>
         current.map((env) => (env.id === result.id ? result : env)),
@@ -1205,15 +1220,17 @@ export default function Dashboard() {
     }
   }
   const title =
-    view === "overview"
-      ? "Your next change, in view."
-      : view === "setup"
-        ? "Make yourself at home."
-        : view === "connections"
-          ? "Everything, connected."
-          : view === "docs"
-            ? "The field guide."
-            : "A preview worth showing.";
+    view === "usage"
+      ? "Usage and budget"
+      : view === "overview"
+        ? "Your next change, in view."
+        : view === "setup"
+          ? "Make yourself at home."
+          : view === "connections"
+            ? "Everything, connected."
+            : view === "docs"
+              ? "The field guide."
+              : "A preview worth showing.";
   return (
     <div className="flight-deck">
       <a className="fd-skip" href="#fd-main">
@@ -1337,9 +1354,11 @@ export default function Dashboard() {
                 </span>
                 <h1>{title}</h1>
                 <p>
-                  {view === "overview"
-                    ? "A place for every pull request. A clear path for every deployment."
-                    : "A little guidance. A lot more confidence in the next deployment."}
+                  {view === "usage"
+                    ? "Review resource hours, estimated costs and the limits for this workspace."
+                    : view === "overview"
+                      ? "A place for every pull request. A clear path for every deployment."
+                      : "A little guidance. A lot more confidence in the next deployment."}
                 </p>
               </div>
               {view === "overview" && (
@@ -1445,19 +1464,50 @@ export default function Dashboard() {
                   </div>
                   <div>
                     <span>
-                      Allocation estimate <ArrowDownRight size={15} />
+                      <button
+                        className="uc-link"
+                        onClick={() => navigate("usage")}
+                      >
+                        Allocation estimate <ArrowDownRight size={15} />
+                      </button>
                     </span>
                     <b>
-                      {sample ? "$0.18" : "—"}
-                      <small>{sample ? "/ hr" : ""}</small>
+                      {sample
+                        ? "$0.18"
+                        : cost.report
+                          ? hourly(cost.report)
+                          : "—"}
+                      <small>
+                        {sample ||
+                        (cost.report &&
+                          Object.values(cost.report.budget.rates).some(
+                            (n) => n > 0,
+                          ))
+                          ? "/ hr"
+                          : ""}
+                      </small>
                     </b>
                     <small>
                       {sample
                         ? "Sample estimate · not a bill"
-                        : "Cost data not available"}
+                        : cost.report
+                          ? "View usage and budget"
+                          : "Cost data not available"}
                     </small>
                   </div>
                 </section>
+                {cost.report && hasBudgetAlert(cost.report) && (
+                  <button
+                    className="uc-overview-alert"
+                    onClick={() => navigate("usage")}
+                  >
+                    <TriangleAlert size={18} />
+                    <span>
+                      {budgetMessage(cost.report)} View usage and budget.
+                    </span>
+                    <ArrowRight size={16} />
+                  </button>
+                )}
                 {attention.length > 0 && (
                   <button
                     className="fd-attention-banner"
@@ -1652,6 +1702,14 @@ export default function Dashboard() {
                   </p>
                 </div>
               </>
+            )}
+            {view === "usage" && (
+              <UsageView
+                key={session.current}
+                api={api}
+                current={cost}
+                connect={() => setConnectOpen(true)}
+              />
             )}
             {view === "setup" && <Onboarding />}
             {view === "docs" && <Library />}

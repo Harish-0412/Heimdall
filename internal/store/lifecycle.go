@@ -42,7 +42,10 @@ func (s *Store) ReconcileLifecycle(ctx context.Context, p domain.Principal, at t
 			result.Warned++
 		}
 	}
-	return result, nil
+	if err := s.startMetering(ctx, p); err != nil {
+		return result, err
+	}
+	return result, s.budgetAlerts(ctx, p, at)
 }
 
 func (s *Store) deadline(ctx context.Context, p domain.Principal, at time.Time) (bool, error) {

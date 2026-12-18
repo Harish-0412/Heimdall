@@ -25,6 +25,7 @@ import (
 	"github.com/heimdall-dev/heimdall/internal/githubapp"
 	"github.com/heimdall-dev/heimdall/internal/queue"
 	"github.com/heimdall-dev/heimdall/internal/tracecontext"
+	"github.com/heimdall-dev/heimdall/internal/usage"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -370,6 +371,9 @@ func (s *Service) command(ctx context.Context, p domain.Principal, r domain.Repo
 	if errors.Is(err, domain.ErrInvalidScenario) {
 		return reply(command, "invalid", "This preview has no matching QA scenario. Choose a name from the deployed configuration.")
 	}
+	if errors.Is(err, usage.ErrBudgetExceeded) || errors.Is(err, domain.ErrQuotaExceeded) {
+		return reply(command, "denied", "This change would exceed the tenant's budget or resource quota. A maintainer can review usage in the dashboard.")
+	}
 	if errors.Is(err, domain.ErrInvalidTransition) || errors.Is(err, domain.ErrForbidden) {
 		return reply(command, "denied", "The preview's current state or tenant policy does not permit this command.")
 	}
@@ -471,6 +475,10 @@ func (s *Service) build(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := s.observe(r.Context(), p, repo, input.PullRequest, "", "")
+	if errors.Is(err, domain.ErrQuotaExceeded) {
+		buildError(w, 409, "policy.quota_exceeded", "Tenant allocation quota reached")
+		return
+	}
 	if err != nil {
 		buildError(w, 409, "github.conflict", "PR changed; retry with its current head")
 		return
@@ -562,6 +570,14 @@ func (s *Service) build(w http.ResponseWriter, r *http.Request) {
 	}
 	specJSON, _ := json.Marshal(spec)
 	e, err = s.o.Store.CommitBuild(r.Context(), p, domain.BuildInput{RepositoryID: repo.ID, Number: input.PullRequest, HeadSHA: input.Commit, Bundle: input.Bundle, Images: input.Images, ConfigDigest: spec.Config.SHA256, BaselineDigest: spec.Config.BaselineSHA256, RunID: id.RunID, RunAttempt: id.RunAttempt, WorkflowRef: id.WorkflowRef, Spec: specJSON, ExpiresAt: expires, PolicySHA256: bundle.ConfigDigest(policyJSON)})
+	if errors.Is(err, usage.ErrBudgetExceeded) {
+		buildError(w, 409, "policy.budget_exceeded", "Tenant budget would be exceeded")
+		return
+	}
+	if errors.Is(err, domain.ErrQuotaExceeded) {
+		buildError(w, 409, "policy.quota_exceeded", "Tenant resource quota reached")
+		return
+	}
 	if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrStaleGeneration) {
 		buildError(w, 409, "github.conflict", "Build was superseded; retry the current head")
 		return
