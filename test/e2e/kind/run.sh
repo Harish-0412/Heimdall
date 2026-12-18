@@ -118,6 +118,10 @@ push() { # name context [dockerfile] -> prints a digest-pinned reference
   [[ $digest == sha256:* ]] || fail "no digest for $ref"
   echo "localhost:$REGISTRY_PORT/shopflow-$1@$digest"
 }
+log "P7 private preview Gateway API"
+CONTROL_IMAGE=$(push p7-control "$ROOT" "$ROOT/build/control/Dockerfile")
+bash "$HERE/private-gateway.sh" "kind-$CLUSTER" "$ROOT" "$WORK" "$CONTROL_IMAGE" "$PROBE_IMAGE"
+
 API_IMAGE=$(push api "$ROOT/examples/shopflow/api")
 WEB_IMAGE=$(push web "$ROOT/examples/shopflow/web")
 ok "api: $API_IMAGE"
@@ -270,12 +274,6 @@ ok "re-applying every step is a no-op"
 "${RENDER[@]}" --out-dir "$WORK/b" "$CONFIG" >/dev/null
 diff -r "$WORK/a" "$WORK/b" >/dev/null || fail "rendering is not deterministic"
 ok "rendering twice gives identical output"
-
-# Use a separate internal Gateway and test namespace so the ordinary local
-# development route cannot be mistaken for the protected route.
-log "P7 private preview Gateway API"
-CONTROL_IMAGE=$(push p7-control "$ROOT" "$ROOT/build/control/Dockerfile")
-bash "$HERE/private-gateway.sh" "kind-$CLUSTER" "$ROOT" "$WORK" "$CONTROL_IMAGE" "$PROBE_IMAGE"
 
 log "PASS: ShopFlow is Ready on kind"
 printf '    step timings (baseline for the time-to-ready SLO, P2):\n'
