@@ -1219,6 +1219,20 @@ test("onboarding is a persistent manual checklist and documentation handles sear
   await expect(
     reader.getByText("Exactly what is reset", { exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: /Sleep, wake and budgets/ }).click();
+  await expect(
+    reader.getByRole("heading", { name: "Preview lifecycle operations" }),
+  ).toBeVisible();
+  for (const name of [
+    "Activity signals",
+    "Usage accounting",
+    "Budget controls",
+  ]) {
+    await expect(
+      reader.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+  }
+  await noOverflow(page);
   await page.route("**/docs/dashboard-quickstart.md", (route) =>
     route.fulfill({ status: 503, body: "Unavailable" }),
   );

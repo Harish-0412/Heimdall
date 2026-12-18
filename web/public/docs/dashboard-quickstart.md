@@ -167,6 +167,19 @@ verification succeeds, use a fresh browser session for manual checks. Use
 Opening a link never starts a reset. See [Reset and share a QA run](reset-and-qa.md)
 for historical comparisons and failure recovery.
 
+## 6. Pause a preview and review costs
+
+Inspect a Ready preview and select **Sleep preview**. Confirm that traffic
+and queued work can stop first. After the agent reports Sleeping, service
+links disappear. PostgreSQL, Redis and RabbitMQ stay online and the expiry
+deadline stays in force. Use **Wake preview** to restore the same app and
+data. A visit to the old URL cannot wake the app.
+
+Open **Usage & budget** to compare current allocations and the monthly
+forecast. Administrators can set unit prices, a warning percentage, quotas
+and an optional enforced monthly cap. Read [lifecycle operations](lifecycle.md)
+before enabling idle sleep or enforcement on a shared tenant.
+
 ## Common blockers
 
 | Symptom | Next step |
@@ -178,9 +191,10 @@ for historical comparisons and failure recovery.
 | `IMAGE_PULL_FAILED` | Verify the reported digest exists and the agent has scoped pull access |
 | `MIGRATION_FAILED` | Follow the SQLSTATE-specific suggestion; push corrected migration input |
 | `POLICY_DENIED` / `trust.*` | Fit the operator policy and default-branch baseline; the PR cannot loosen them |
-| 409 on a dashboard action | Refresh the environment; its version changed before the action was accepted |
+| 409 on a dashboard action | Check the error code. Refresh a stale version or review available quota and budget before retrying. |
 | Logs unavailable/expired | Fetch a new bounded tail; log results expire after two minutes |
-| Live cost shows unavailable | No validated P8 metering endpoint exists yet; sample figures are illustrative |
+| Usage shows unpriced or incomplete | Set rates or inspect missing reservations. Verify API connectivity and the database migrations. |
+| Preview stays awake past the idle limit | Check the deployed `sleepAfter`, activity endpoint, current generation and the most recent complete window. |
 
 The full code reference is [diagnostics.md](diagnostics.md). Keep logs as a
 short, explicitly requested redacted tail; durable timeline events are separate
