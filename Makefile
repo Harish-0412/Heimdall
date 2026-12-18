@@ -33,6 +33,7 @@ build-control:
 	go build -ldflags "$(LDFLAGS)" -o bin/heimdall-api ./cmd/api
 	go build -ldflags "$(LDFLAGS)" -o bin/heimdall-control ./cmd/control
 	go build -ldflags "$(LDFLAGS)" -o bin/heimdall-orchestrator ./cmd/orchestrator
+	go build -ldflags "$(LDFLAGS)" -o bin/heimdall-preview-gateway ./cmd/preview-gateway
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/bootstrap ./cmd/webhook
 
 generate-api:
@@ -117,7 +118,9 @@ helm-lint:
 	for source in cluster configmap api; do \
 	  helm template heimdall-agent charts/heimdall-agent --namespace heimdall-system --kube-version $(KUBE_VERSION) \
 	    --set platform.baseDomain=preview.example.com --set source.type=$$source \
-	    --set source.controlPlane.url=https://api.example.com --set source.controlPlane.clusterID=00000000-0000-4000-8000-000000000001 --show-only templates/configmap.yaml | \
+	    --set source.controlPlane.url=https://api.example.com --set source.controlPlane.clusterID=00000000-0000-4000-8000-000000000001 \
+	    --set source.controlPlane.privatePreviewGateway=true --set platform.gateway.namespace=heimdall-gateway \
+	    --set platform.gateway.name=heimdall --set platform.gateway.sectionName=http --show-only templates/configmap.yaml | \
 	    sed -n '/^  agent.yaml: |/,$$p' | sed '1d; s/^    //' > $(RENDER_OUT)/agent-$$source.yaml && \
 	  go run ./cmd/agent --check-config --config $(RENDER_OUT)/agent-$$source.yaml || exit 1; \
 	done

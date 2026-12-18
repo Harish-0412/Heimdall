@@ -63,6 +63,7 @@ type ControlPlaneConfig struct {
 	RegistryPlainHTTP     bool   `json:"registryPlainHTTP,omitempty"`
 	DockerConfig          string `json:"dockerConfig,omitempty"`
 	ActivityPrometheusURL string `json:"activityPrometheusURL,omitempty"`
+	PrivatePreviewGateway bool   `json:"privatePreviewGateway,omitempty"`
 }
 
 // PlatformConfig mirrors render.Platform (docs/rendering.md).
@@ -248,6 +249,15 @@ func (c *Config) validate() error {
 		}
 		if p.ClusterID == "" || p.AuthSecret == "" {
 			bad("source.controlPlane.clusterID and authSecret are required")
+		}
+		if p.PrivatePreviewGateway {
+			if (c.Platform.URLScheme != "" && c.Platform.URLScheme != "https") || c.Platform.URLPort != 0 ||
+				c.Platform.Gateway.Namespace == "" || c.Platform.Gateway.Name == "" ||
+				c.Platform.Gateway.SectionName == "" || !*c.Admission.RequirePolicy {
+				bad("private preview access requires HTTPS preview URLs, a named internal Gateway listener and enforced admission policy")
+			}
+		} else if !p.AllowLocalHTTP {
+			bad("source.controlPlane.privatePreviewGateway is required outside local development")
 		}
 		if p.ActivityPrometheusURL != "" {
 			u, err := url.Parse(p.ActivityPrometheusURL)

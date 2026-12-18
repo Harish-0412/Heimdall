@@ -72,7 +72,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for cmd in docker kind kubectl helm go curl; do
+for cmd in docker kind kubectl helm go curl openssl; do
   command -v "$cmd" >/dev/null || fail "$cmd is required"
 done
 
@@ -268,6 +268,12 @@ ok "re-applying every step is a no-op"
 "${RENDER[@]}" --out-dir "$WORK/b" "$CONFIG" >/dev/null
 diff -r "$WORK/a" "$WORK/b" >/dev/null || fail "rendering is not deterministic"
 ok "rendering twice gives identical output"
+
+# Use a separate internal Gateway and test namespace so the ordinary local
+# development route cannot be mistaken for the protected route.
+log "P7 private preview Gateway API"
+CONTROL_IMAGE=$(push p7-control "$ROOT" "$ROOT/build/control/Dockerfile")
+bash "$HERE/private-gateway.sh" "kind-$CLUSTER" "$ROOT" "$WORK" "$CONTROL_IMAGE" "$PROBE_IMAGE"
 
 log "PASS: ShopFlow is Ready on kind"
 printf '    step timings (baseline for the time-to-ready SLO, P2):\n'

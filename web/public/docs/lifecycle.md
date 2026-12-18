@@ -176,6 +176,8 @@ source:
     activityPrometheusURL: https://metrics.example.com
 ```
 
+Merge these settings into the [private Gateway enrollment](private-preview-access.md).
+
 The agent leader polls every 20 seconds. It sends a GET to `/api/v1/query`
 at the trusted HTTPS origin with this range-vector query.
 

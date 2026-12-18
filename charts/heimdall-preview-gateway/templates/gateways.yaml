@@ -1,0 +1,120 @@
+{{- if eq .Release.Namespace .Values.internalNamespace }}
+{{- fail "the edge and internal Gateway namespaces must be different" }}
+{{- end }}
+{{- if eq .Values.agentNamespace .Values.internalNamespace }}
+{{- fail "the internal Gateway must have a namespace dedicated to its data plane" }}
+{{- end }}
+{{- $base := required "baseDomain is required" .Values.baseDomain }}
+{{- $host := required "authHost is required" .Values.authHost }}
+{{- if or (not (hasSuffix (printf ".%s" $base) $host)) (contains "." (trimSuffix (printf ".%s" $base) $host)) }}
+{{- fail "authHost must be a single label beneath baseDomain" }}
+{{- end }}
+apiVersion: gateway.nginx.org/v1alpha2
+kind: NginxProxy
+metadata:
+  name: heimdall-private
+  namespace: {{ .Values.internalNamespace }}
+spec:
+  kubernetes:
+    service:
+      type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: heimdall
+  namespace: {{ .Values.internalNamespace }}
+spec:
+  gatewayClassName: {{ .Values.gatewayClass }}
+  infrastructure:
+    labels:
+      heimdall.dev/preview-gateway: internal
+    parametersRef:
+      group: gateway.nginx.org
+      kind: NginxProxy
+      name: heimdall-private
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      hostname: {{ printf "*.%s" $base | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              heimdall.dev/preview: "true"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: heimdall-edge
+  namespace: {{ .Release.Namespace }}
+spec:
+  gatewayClassName: {{ .Values.gatewayClass }}
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+      hostname: {{ printf "*.%s" $base | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: {{ required "tlsSecret is required" .Values.tlsSecret }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: heimdall-private-previews
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs:
+    - name: heimdall-edge
+      sectionName: https
+  hostnames:
+    - {{ printf "*.%s" $base | quote }}
+  rules:
+    - backendRefs:
+        - name: heimdall-preview-auth
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: heimdall-private-gateway
+  namespace: {{ .Values.internalNamespace }}
+spec:
+  # Dedicated namespace. Select all Pods and fail closed if the controller
+  # ever changes the labels of its data plane Pods.
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: heimdall-preview-auth
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: heimdall-preview-auth
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: heimdall-preview-auth
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+      ports:
+        - protocol: TCP
+          port: 8080

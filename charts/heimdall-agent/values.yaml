@@ -40,6 +40,8 @@ source:
     allowLocalHTTP: false
     registryPlainHTTP: false
     dockerConfig: ""
+    # Acknowledge an isolated backend Gateway behind the preview auth proxy.
+    privatePreviewGateway: false
     # Optional trusted Prometheus origin for complete one-minute activity
     # windows. Empty disables the collector. See docs/lifecycle.md.
     activityPrometheusURL: ""

@@ -50,6 +50,7 @@ by the agent's own strict parser (`heimdall-agent --check-config`).
 | `source.type` | `cluster` | Use `cluster` for direct CRs, `configmap` for a desired-state document or `api` for a connected control plane. |
 | `source.controlPlane.url` / `clusterID` / `authSecret` | empty / empty / `heimdall-agent-auth` | Connected agent origin, enrolled cluster ID and credential Secret. |
 | `source.controlPlane.activityPrometheusURL` | empty | Optional trusted HTTPS origin for inactivity detection. Supply [four aligned signals](../../docs/lifecycle.md#activity-signals) and set `preview.sleepAfter` on eligible previews. |
+| `source.controlPlane.privatePreviewGateway` | `false` | Enable when using the [private preview access profile](../../docs/private-preview-access.md). Required for connected installs outside local development. |
 | `source.syncInterval` | `30s` | How often a document source is read |
 | `platform.*` | | The cluster as previews see it; `platform.baseDomain` is **required** ([docs/rendering.md](../../docs/rendering.md)) |
 | `policy.*` | private, no secrets | Local policy defaults. Connected agents use tenant policy ([ADR 0006](../../docs/adr/0006-preview-config-trust-policy.md)) |
