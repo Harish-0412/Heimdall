@@ -7,6 +7,9 @@ the whole stack (frontend, API, PostgreSQL, Redis, RabbitMQ, workers) into an
 isolated Kubernetes namespace, initialises its schema, runs smoke tests and
 comments the URL on the PR. Close the PR and everything is destroyed.
 
+See [Launch readiness and remaining work](LAUNCH_README.md) for the current
+phase status, pilot priorities and release acceptance checks.
+
 > **P0–P6 complete for the tested deployment.** The project includes
 > configuration, trust policy, secure rendering, lifecycle engine, agent,
 > diagnostics, persistent control plane and GitHub integration.
